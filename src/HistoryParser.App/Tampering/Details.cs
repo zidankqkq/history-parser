@@ -10,7 +10,7 @@ public sealed record DetailRelated(DateTime? TimeUtc, string What, string Detail
 public sealed record DetailView(string Title, string Subtitle, IReadOnlyList<DetailField> Fields, IReadOnlyList<Finding> Findings,
     string RelatedTitle, IReadOnlyList<DetailRelated> Related)
 {
-    static string T(DateTime? t) => t is { } v ? v.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "—";
+    static string T(DateTime? t) => t is { } ? HistoryParser.Core.Util.When.L(t) : "—";
 
     /// <summary>Shown above the fields when the row's file is in a Temp folder.</summary>
     public string? Note { get; init; }

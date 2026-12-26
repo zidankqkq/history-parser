@@ -10,6 +10,8 @@
     <UserControl.Resources>
         <cv:LocalTimeConverter x:Key="Time" />
         <cv:ToneBrushConverter x:Key="Tone" />
+        <cv:CheckToneConverter x:Key="CheckTone" />
+        <cv:LevelTextConverter x:Key="LevelText" />
         <cv:EqualsToVisibilityConverter x:Key="PageVis" />
         <cv:EqualsToBoolConverter x:Key="Is" />
         <cv:VisibleWhenConverter x:Key="Vis" />
@@ -27,11 +29,11 @@
                     <Border CornerRadius="7,0,0,7" Background="{Binding Severity, Converter={StaticResource Tone}}" />
                     <StackPanel Grid.Column="1" Margin="14,11,14,12">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding TimeUtc, Converter={StaticResource Time}}"
+                            <cv:TimeText DockPanel.Dock="Right" Utc="{Binding TimeUtc}"
                                        Foreground="{StaticResource TextFaint}" FontSize="12" FontFamily="{StaticResource MonoFont}" />
                             <Border CornerRadius="{StaticResource RadiusS}" Padding="8,2" Margin="0,0,10,0" VerticalAlignment="Center"
                                     Background="{Binding Severity, Converter={StaticResource Tone}, ConverterParameter=soft}">
-                                <TextBlock Text="{Binding Severity}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding Severity, Converter={StaticResource Tone}}" />
+                                <TextBlock Text="{Binding Severity, Converter={StaticResource LevelText}}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding Severity, Converter={StaticResource Tone}}" />
                             </Border>
                             <TextBlock Text="{Binding Category, Converter={StaticResource CategoryText}}" Foreground="{StaticResource TextFaint}" FontSize="12"
                                        VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -98,14 +100,14 @@
                         <UniformGrid Columns="6" Margin="-5,20,-5,0">
                             <Button Style="{StaticResource CardButton}" Margin="5" Command="{Binding NavigateCommand}" CommandParameter="Findings">
                                 <StackPanel>
-                                    <TextBlock Text="High" Style="{StaticResource Caps}" />
+                                    <TextBlock Text="Flagged" Style="{StaticResource Caps}" />
                                     <TextBlock Text="{Binding HighCount}" Style="{StaticResource StatValue}" Foreground="{StaticResource High}" />
                                     <TextBlock Text="findings" Style="{StaticResource Sub}" />
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource CardButton}" Margin="5" Command="{Binding NavigateCommand}" CommandParameter="Findings">
                                 <StackPanel>
-                                    <TextBlock Text="Medium" Style="{StaticResource Caps}" />
+                                    <TextBlock Text="Listed" Style="{StaticResource Caps}" />
                                     <TextBlock Text="{Binding MediumCount}" Style="{StaticResource StatValue}" Foreground="{StaticResource Medium}" />
                                     <TextBlock Text="findings" Style="{StaticResource Sub}" />
                                 </StackPanel>
@@ -239,7 +241,7 @@
                                         <DataGridTextColumn Header="Records" Binding="{Binding RecordCount, StringFormat=N0}" Width="90" ElementStyle="{StaticResource Faint}" />
                                         <DataGridTextColumn Header="Size" Binding="{Binding FileSizeBytes, Converter={StaticResource Size}}" SortMemberPath="FileSizeBytes" Width="80" ElementStyle="{StaticResource Faint}" />
                                         <DataGridTextColumn Header="Max size" Binding="{Binding MaxSizeBytes, Converter={StaticResource Size}}" SortMemberPath="MaxSizeBytes" Width="80" ElementStyle="{StaticResource Faint}" />
-                                        <DataGridTextColumn Header="Oldest event" Binding="{Binding OldestUtc, Converter={StaticResource Time}}" SortMemberPath="OldestUtc" Width="168" ElementStyle="{StaticResource Mono}" />
+                                        <DataGridTemplateColumn Header="Oldest event" SortMemberPath="OldestUtc" Width="168" ClipboardContentBinding="{Binding OldestUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding OldestUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         <DataGridTextColumn Header="Deleted" Binding="{Binding MissingRecords, StringFormat=N0}" Width="74" ElementStyle="{StaticResource Plain}" />
                                         <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*" MinWidth="200" ElementStyle="{StaticResource Faint}" />
                                     </DataGrid.Columns>
@@ -254,8 +256,8 @@
                                             <DataGridTextColumn Header="Missing" Binding="{Binding Missing, StringFormat=N0}" Width="90" ElementStyle="{StaticResource Warn}" />
                                             <DataGridTextColumn Header="After record" Binding="{Binding AfterRecordId}" Width="110" ElementStyle="{StaticResource Faint}" />
                                             <DataGridTextColumn Header="Before record" Binding="{Binding BeforeRecordId}" Width="110" ElementStyle="{StaticResource Faint}" />
-                                            <DataGridTextColumn Header="Between" Binding="{Binding AfterTimeUtc, Converter={StaticResource Time}}" SortMemberPath="AfterTimeUtc" Width="168" ElementStyle="{StaticResource Mono}" />
-                                            <DataGridTextColumn Header="and" Binding="{Binding BeforeTimeUtc, Converter={StaticResource Time}}" SortMemberPath="BeforeTimeUtc" Width="*" ElementStyle="{StaticResource Mono}" />
+                                            <DataGridTemplateColumn Header="Between" SortMemberPath="AfterTimeUtc" Width="168" ClipboardContentBinding="{Binding AfterTimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding AfterTimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                            <DataGridTemplateColumn Header="and" SortMemberPath="BeforeTimeUtc" Width="*" ClipboardContentBinding="{Binding BeforeTimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding BeforeTimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         </DataGrid.Columns>
                                     </DataGrid>
                                 </Grid>
@@ -281,7 +283,7 @@
                                         <DataGridTextColumn Header="What it does" Binding="{Binding Role}" Width="220" ElementStyle="{StaticResource Faint}" />
                                         <DataGridTextColumn Header="Start type" Binding="{Binding StartType}" Width="96" ElementStyle="{StaticResource Plain}" />
                                         <DataGridTextColumn Header="State" Binding="{Binding State}" Width="86" ElementStyle="{StaticResource Plain}" />
-                                        <DataGridTextColumn Header="Settings changed" Binding="{Binding ConfigChangedUtc, Converter={StaticResource Time}}" SortMemberPath="ConfigChangedUtc" Width="168" ElementStyle="{StaticResource Mono}" />
+                                        <DataGridTemplateColumn Header="Settings changed" SortMemberPath="ConfigChangedUtc" Width="168" ClipboardContentBinding="{Binding ConfigChangedUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding ConfigChangedUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*" MinWidth="160" ElementStyle="{StaticResource Faint}" />
                                     </DataGrid.Columns>
                                 </DataGrid>
@@ -295,7 +297,7 @@
                                                 <DataTemplate><Ellipse Width="8" Height="8" Fill="{StaticResource Medium}" Visibility="{Binding Suspicious, Converter={StaticResource Vis}}" /></DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Time" Binding="{Binding TimeUtc, Converter={StaticResource Time}}" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ElementStyle="{StaticResource Mono}" />
+                                        <DataGridTemplateColumn Header="Time" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ClipboardContentBinding="{Binding TimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         <DataGridTextColumn Header="Service" Binding="{Binding Service}" Width="110" ElementStyle="{StaticResource Bold}" />
                                         <DataGridTextColumn Header="Change" Binding="{Binding Change}" Width="*" ElementStyle="{StaticResource Plain}" />
                                         <DataGridTextColumn Header="Event" Binding="{Binding EventId}" Width="70" ElementStyle="{StaticResource Faint}" />
@@ -318,9 +320,9 @@
                                             <DataGridTextColumn Header="Device" Binding="{Binding Name}" Width="240" ElementStyle="{StaticResource Bold}" />
                                             <DataGridTextColumn Header="Serial" Binding="{Binding Serial}" Width="190" ElementStyle="{StaticResource Mono}" />
                                             <DataGridTextColumn Header="Drive" Binding="{Binding DriveLetter}" Width="60" ElementStyle="{StaticResource Plain}" />
-                                            <DataGridTextColumn Header="First connected" Binding="{Binding FirstConnectedUtc, Converter={StaticResource Time}}" SortMemberPath="FirstConnectedUtc" Width="168" ElementStyle="{StaticResource Mono}" />
-                                            <DataGridTextColumn Header="Last connected" Binding="{Binding LastConnectedUtc, Converter={StaticResource Time}}" SortMemberPath="LastConnectedUtc" Width="168" ElementStyle="{StaticResource Mono}" />
-                                            <DataGridTextColumn Header="Last removed" Binding="{Binding LastRemovedUtc, Converter={StaticResource Time}}" SortMemberPath="LastRemovedUtc" Width="168" ElementStyle="{StaticResource Mono}" />
+                                            <DataGridTemplateColumn Header="First connected" SortMemberPath="FirstConnectedUtc" Width="168" ClipboardContentBinding="{Binding FirstConnectedUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding FirstConnectedUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                            <DataGridTemplateColumn Header="Last connected" SortMemberPath="LastConnectedUtc" Width="168" ClipboardContentBinding="{Binding LastConnectedUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding LastConnectedUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                            <DataGridTemplateColumn Header="Last removed" SortMemberPath="LastRemovedUtc" Width="168" ClipboardContentBinding="{Binding LastRemovedUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding LastRemovedUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                             <DataGridTextColumn Header="Plugged in now" Binding="{Binding ConnectedNow, Converter={StaticResource YesNo}}" SortMemberPath="ConnectedNow" Width="*" ElementStyle="{StaticResource Plain}" />
                                         </DataGrid.Columns>
                                     </DataGrid>
@@ -330,7 +332,7 @@
                             <Border Grid.Row="2">
                                 <DataGrid ItemsSource="{Binding UsbEventsView}" ContextMenu="{StaticResource RowMenu}">
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Time" Binding="{Binding TimeUtc, Converter={StaticResource Time}}" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ElementStyle="{StaticResource Mono}" />
+                                        <DataGridTemplateColumn Header="Time" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ClipboardContentBinding="{Binding TimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="110" ElementStyle="{StaticResource Bold}" />
                                         <DataGridTextColumn Header="Device" Binding="{Binding Device}" Width="260" ElementStyle="{StaticResource Plain}" />
                                         <DataGridTextColumn Header="Serial" Binding="{Binding Serial}" Width="200" ElementStyle="{StaticResource Mono}" />
@@ -349,7 +351,7 @@
                                             <DataTemplate><Ellipse Width="8" Height="8" Fill="{StaticResource Medium}" Visibility="{Binding Flagged, Converter={StaticResource Vis}}" /></DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="Time" Binding="{Binding TimeUtc, Converter={StaticResource Time}}" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ElementStyle="{StaticResource Mono}" />
+                                    <DataGridTemplateColumn Header="Time" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ClipboardContentBinding="{Binding TimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                     <!-- The time is never cut short: every column that can give way has a floor, and the time's floor is its full width. -->
                                     <DataGridTextColumn Header="Program" Binding="{Binding Program}" Width="150" MinWidth="110" ElementStyle="{StaticResource Bold}" />
                                     <DataGridTextColumn Header="Why flagged" Binding="{Binding Reasons}" Width="280" MinWidth="140" ElementStyle="{StaticResource Warn}" />
@@ -368,7 +370,7 @@
                                             <DataTemplate><Ellipse Width="8" Height="8" Fill="{StaticResource Medium}" Visibility="{Binding Suspicious, Converter={StaticResource Vis}}" /></DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="Time" Binding="{Binding TimeUtc, Converter={StaticResource Time}}" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ElementStyle="{StaticResource Mono}" />
+                                    <DataGridTemplateColumn Header="Time" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ClipboardContentBinding="{Binding TimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                     <DataGridTextColumn Header="Evidence" Binding="{Binding Artifact}" Width="130" ElementStyle="{StaticResource Bold}" />
                                     <DataGridTextColumn Header="What happened" Binding="{Binding Change}" Width="200" ElementStyle="{StaticResource Plain}" />
                                     <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*" MinWidth="240" ElementStyle="{StaticResource Mono}" />
@@ -396,8 +398,8 @@
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
                                             <DataGridTextColumn Header="Clock change" Binding="{Binding Source}" Width="240" ElementStyle="{StaticResource Bold}" />
-                                            <DataGridTextColumn Header="From" Binding="{Binding OldTimeUtc, Converter={StaticResource Time}}" SortMemberPath="OldTimeUtc" Width="168" ElementStyle="{StaticResource Mono}" />
-                                            <DataGridTextColumn Header="To" Binding="{Binding NewTimeUtc, Converter={StaticResource Time}}" SortMemberPath="NewTimeUtc" Width="168" ElementStyle="{StaticResource Mono}" />
+                                            <DataGridTemplateColumn Header="From" SortMemberPath="OldTimeUtc" Width="168" ClipboardContentBinding="{Binding OldTimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding OldTimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                            <DataGridTemplateColumn Header="To" SortMemberPath="NewTimeUtc" Width="168" ClipboardContentBinding="{Binding NewTimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding NewTimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                             <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*" ElementStyle="{StaticResource Faint}" />
                                         </DataGrid.Columns>
                                     </DataGrid>
@@ -430,22 +432,28 @@
                             </Grid.RowDefinitions>
                             <!-- The state now: a handful of facts, each read in full, so they are lines of text and not a table to scroll sideways. -->
                             <ScrollViewer MaxHeight="230" VerticalScrollBarVisibility="Auto">
-                                <ItemsControl ItemsSource="{Binding AvNowView}" Margin="0,6">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
+                                <StackPanel Margin="0,6">
+                                    <StackPanel.Resources>
+                                        <DataTemplate x:Key="AvFact">
                                             <Grid Margin="18,7,18,7">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="22" />
                                                     <ColumnDefinition Width="230" />
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
-                                                <Ellipse Width="9" Height="9" Fill="{Binding State, Converter={StaticResource Tone}}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,5,0,0" />
+                                                <Ellipse Width="9" Height="9" Fill="{Binding Converter={StaticResource CheckTone}}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,5,0,0" />
                                                 <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" Margin="0,0,16,0" />
                                                 <TextBlock Grid.Column="2" Text="{Binding Detail}" Style="{StaticResource Sub}" FontSize="13" />
                                             </Grid>
                                         </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                    </StackPanel.Resources>
+                                    <ItemsControl ItemsSource="{Binding AvNowView}" ItemTemplate="{StaticResource AvFact}" />
+                                    <!-- Told to skip long ago and still in force: one line, opened when wanted, so the page starts with what is new. -->
+                                    <ToggleButton x:Name="AvEarlierToggle" Style="{StaticResource Fold}" Content="{Binding AvEarlierLabel}" Margin="18,4,18,4" IsChecked="{Binding ShowAvEarlier, Mode=TwoWay}"
+                                                  Visibility="{Binding HasAvEarlier, Converter={StaticResource Vis}}" />
+                                    <ItemsControl ItemsSource="{Binding AvEarlier}" ItemTemplate="{StaticResource AvFact}"
+                                                  Visibility="{Binding IsChecked, ElementName=AvEarlierToggle, Converter={StaticResource Vis}}" />
+                                </StackPanel>
                             </ScrollViewer>
                             <Border Grid.Row="1" Style="{StaticResource TableHead}"><TextBlock Text="WHAT IT CAUGHT" Style="{StaticResource Caps}" /></Border>
                             <Border Grid.Row="2">
@@ -456,7 +464,7 @@
                                                 <DataTemplate><Ellipse Width="9" Height="9" Fill="{StaticResource Medium}" Visibility="{Binding Kept, Converter={StaticResource Vis}}" ToolTip="Caught, and kept" /></DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Time" Binding="{Binding TimeUtc, Converter={StaticResource Time}}" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ElementStyle="{StaticResource Mono}" />
+                                        <DataGridTemplateColumn Header="Time" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ClipboardContentBinding="{Binding TimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         <DataGridTextColumn Header="Caught as" Binding="{Binding Threat}" Width="220" MinWidth="140" ElementStyle="{StaticResource Bold}" />
                                         <DataGridTextColumn Header="File or command" Binding="{Binding Where}" Width="*" MinWidth="220" ElementStyle="{StaticResource Mono}" />
                                         <DataGridTextColumn Header="What was done" Binding="{Binding Action}" Width="170" MinWidth="120" ElementStyle="{StaticResource Plain}" />
@@ -473,7 +481,7 @@
                                                 <DataTemplate><Ellipse Width="9" Height="9" Fill="{StaticResource Medium}" Visibility="{Binding Suspicious, Converter={StaticResource Vis}}" /></DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Time" Binding="{Binding TimeUtc, Converter={StaticResource Time}}" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ElementStyle="{StaticResource Mono}" />
+                                        <DataGridTemplateColumn Header="Time" SortMemberPath="TimeUtc" Width="168" MinWidth="168" ClipboardContentBinding="{Binding TimeUtc, Converter={StaticResource Time}}"><DataGridTemplateColumn.CellTemplate><DataTemplate><cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource Mono}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                         <DataGridTextColumn Header="Change" Binding="{Binding Setting}" Width="250" MinWidth="160" ElementStyle="{StaticResource Bold}" />
                                         <DataGridTextColumn Header="What it means" Binding="{Binding Detail}" Width="*" MinWidth="220" ElementStyle="{StaticResource Faint}" />
                                     </DataGrid.Columns>
@@ -487,12 +495,12 @@
                             <Grid>
                                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24"
                                             Visibility="{Binding Details, Converter={StaticResource Vis}, ConverterParameter=invert}">
-                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8A7;" FontSize="24" Foreground="{StaticResource TextFaint}" HorizontalAlignment="Center" />
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8A7;" FontSize="28" Foreground="{StaticResource TextFaint}" HorizontalAlignment="Center" />
                                     <TextBlock Text="Select a row to see everything about it" Style="{StaticResource Sub}" Margin="0,10,0,0" HorizontalAlignment="Center" TextAlignment="Center" />
                                 </StackPanel>
                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Visibility="{Binding Details, Converter={StaticResource Vis}}">
                                     <StackPanel Margin="20,18,20,20" DataContext="{Binding Details}">
-                                        <TextBlock Text="{Binding Title}" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Title}" Style="{StaticResource PaneTitle}" />
                                         <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Sub}" Margin="0,3,0,0" />
                                         <Border CornerRadius="{StaticResource RadiusM}" Padding="12,10" Margin="0,12,0,0" Background="{StaticResource NeutralSoft}"
                                                 Visibility="{Binding Note, Converter={StaticResource Vis}}">

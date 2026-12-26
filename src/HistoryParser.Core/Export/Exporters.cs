@@ -11,9 +11,19 @@ public static class JsonExporter
     static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() },
+        Converters = { new CategoryConverter(), new JsonStringEnumConverter() },
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+
+    /// <summary>A report from an older version can name a kind of finding that no longer exists; the finding is kept, as <see cref="FindingCategory.Other"/>.</summary>
+    sealed class CategoryConverter : JsonConverter<FindingCategory>
+    {
+        public override FindingCategory Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.Number
+                ? reader.TryGetInt32(out int n) && Enum.IsDefined((FindingCategory)n) ? (FindingCategory)n : FindingCategory.Other
+                : Enum.TryParse<FindingCategory>(reader.GetString(), true, out var c) && Enum.IsDefined(c) ? c : FindingCategory.Other;
+        public override void Write(Utf8JsonWriter writer, FindingCategory value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString());
+    }
 
     public static void Write(ScanResult result, string path) =>
         File.WriteAllText(path, JsonSerializer.Serialize(result, Options), Encoding.UTF8);
@@ -21,14 +31,25 @@ public static class JsonExporter
     public static void Write(Bypass.BypassReport report, string path) =>
         File.WriteAllText(path, JsonSerializer.Serialize(report, Options), Encoding.UTF8);
 
-    public static Bypass.BypassReport ReadBypass(string path) =>
-        JsonSerializer.Deserialize<Bypass.BypassReport>(File.ReadAllText(path), Options)
-        ?? throw new InvalidDataException("The file does not contain a History Parser report.");
+    /// <summary>
+    /// A combined report. Its findings are given the level this build gives them (see Analysis.Verdict), so a report made
+    /// by an older build reads like one made now. A file that holds only the execution history has no History here.
+    /// </summary>
+    public static Bypass.BypassReport ReadBypass(string path)
+    {
+        var report = JsonSerializer.Deserialize<Bypass.BypassReport>(File.ReadAllText(path), Options)
+                     ?? throw new InvalidDataException("The file does not contain a History Parser report.");
+        return report.History != null && report.Findings != null ? Bypass.BypassScanner.Judged(report) : report;
+    }
 
-    /// <summary>Opens a report saved on another machine, so staff can review it in the GUI.</summary>
-    public static ScanResult Read(string path) =>
-        JsonSerializer.Deserialize<ScanResult>(File.ReadAllText(path), Options)
-        ?? throw new InvalidDataException("The file does not contain an History Parser report.");
+    /// <summary>Opens a report saved on another machine, so staff can review it in the GUI. Judged like <see cref="ReadBypass"/>.</summary>
+    public static ScanResult Read(string path)
+    {
+        var result = JsonSerializer.Deserialize<ScanResult>(File.ReadAllText(path), Options)
+                     ?? throw new InvalidDataException("The file does not contain an History Parser report.");
+        if (result.Findings != null && result.Files != null && result.Machine != null) Analysis.Verdict.Apply(result);
+        return result;
+    }
 }
 
 /// <summary>Single self-contained HTML file (inline CSS/JS, no external requests) for sharing with staff.</summary>
@@ -55,6 +76,7 @@ main{max-width:1400px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
 th{cursor:pointer;color:var(--sub);font-weight:600;position:sticky;top:0;background:#1c212a}
+.lvHigh{color:var(--high)}.lvMedium{color:var(--low)}.lvLow,.lvInfo,.lv{color:var(--sub)}
 .High{color:var(--high)}.Medium{color:var(--med)}.Low{color:var(--low)}.Info{color:var(--sub)}.Ok{color:var(--ok)}.Warning{color:var(--med)}.Bad{color:var(--high)}.Unknown{color:var(--sub)}
 .wrap{overflow-x:auto}input{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:280px;max-width:100%}
 </style></head><body><main>
@@ -63,11 +85,14 @@ th{cursor:pointer;color:var(--sub);font-weight:600;position:sticky;top:0;backgro
         sb.Append($"<div class=sub>{E(r.Machine.OsVersion)} · user {E(r.Machine.UserName)} · scanned {T(r.StartedUtc)} ({E(r.Machine.TimeZone)}) · " +
                   $"boot {T(r.Machine.BootTimeUtc)} · elevated: {(r.Machine.IsElevated ? "yes" : "NO")} · HistoryParser {E(r.Machine.ToolVersion)}" +
                   $"{(r.Machine.ToolSha256.Length > 0 ? $" · SHA-256 {E(r.Machine.ToolSha256)}" : "")}</div>");
-        sb.Append("<p class=sub>Findings are leads to investigate, not verdicts. All times are shown in the scanned machine's local time.</p>");
+        if (r.NotScanned.Count > 0) sb.Append($"<p class=Medium>Left out of this scan by choice, so not looked at: {E(string.Join(", ", r.NotScanned))}.</p>");
+        sb.Append("<p class=sub>Flagged: shows tampering or a run with no everyday reason, in this session or true of the PC now. " +
+                  "Listed: has everyday reasons too, or is older than this session. Background: kept, out of the way. " +
+                  "All times are shown in the scanned machine's local time.</p>");
 
         sb.Append("<div class=grid>");
         foreach (var sev in new[] { Severity.High, Severity.Medium, Severity.Low })
-            sb.Append($"<div class=card><div class=sub>{sev} findings</div><div class='big {sev}'>{r.Findings.Count(f => f.Severity == sev)}</div></div>");
+            sb.Append($"<div class=card><div class=sub>{Analysis.Verdict.Name(sev)}</div><div class='big lv{sev}'>{r.Findings.Count(f => f.Severity == sev)}</div></div>");
         sb.Append($"<div class=card><div class=sub>Files</div><div class=big>{r.Files.Count(f => !f.IsWindowsFile)}</div></div>");
         sb.Append($"<div class=card><div class=sub>Deleted / missing</div><div class=big>{r.Files.Count(f => !f.IsWindowsFile && f.Status is FileStatus.Deleted or FileStatus.InRecycleBin or FileStatus.Renamed or FileStatus.Missing)}</div></div>");
         sb.Append($"<div class=card><div class=sub>Clock changes</div><div class=big>{r.ClockChanges.Count}</div></div></div>");
@@ -77,14 +102,14 @@ th{cursor:pointer;color:var(--sub);font-weight:600;position:sticky;top:0;backgro
             sb.Append($"<tr><td>{E(c.Area)}</td><td>{E(c.Name)}</td><td class={c.State}>{c.State}</td><td>{E(c.Detail)}</td></tr>");
         sb.Append("</table></div>");
 
-        sb.Append("<h2>Findings</h2><div class=wrap><table class=sortable><tr><th>Severity</th><th>Category</th><th>Title</th><th>Time</th><th>Detail</th><th>Path</th></tr>");
+        sb.Append("<h2>Findings</h2><div class=wrap><table class=sortable><tr><th>Level</th><th>Category</th><th>Title</th><th>Time</th><th>Detail</th><th>Path</th></tr>");
         foreach (var f in r.Findings)
-            sb.Append($"<tr><td class={f.Severity}>{f.Severity}</td><td>{Display.Category(f.Category)}</td><td>{E(f.Title)}</td><td>{T(f.TimeUtc)}</td><td>{E(f.Detail)}</td><td>{E(f.Path)}</td></tr>");
+            sb.Append($"<tr><td class=lv{f.Severity}>{Analysis.Verdict.Name(f.Severity)}</td><td>{Display.Category(f.Category)}</td><td>{E(f.Title)}</td><td>{T(f.TimeUtc)}</td><td>{E(f.Detail)}</td><td>{E(f.Path)}</td></tr>");
         sb.Append("</table></div>");
 
         sb.Append("<h2>Files</h2><input placeholder='Filter files…' oninput=\"filt(this,'files')\"><div class=wrap><table id=files class=sortable><tr><th>Flag</th><th>Name</th><th>Type</th><th>Last run</th><th>Runs</th><th>Sources</th><th>Status</th><th>Signature</th><th>SHA-256</th><th>Path</th></tr>");
         foreach (var f in r.Files.Where(f => includeWindowsFiles || !f.IsWindowsFile))
-            sb.Append($"<tr><td class={f.MaxSeverity}>{f.MaxSeverity}</td><td>{E(f.Name)}</td><td>{Display.Type(f.Type)}</td><td>{T(f.LastExecutionUtc)}</td><td>{f.RunCount}</td>" +
+            sb.Append($"<tr><td class=lv{f.MaxSeverity}>{Analysis.Verdict.Name(f.MaxSeverity)}</td><td>{E(f.Name)}</td><td>{Display.Type(f.Type)}</td><td>{T(f.LastExecutionUtc)}</td><td>{f.RunCount}</td>" +
                       $"<td>{E(string.Join(", ", f.Sources.Select(Display.Source)))}</td><td>{Display.Status(f.Status)}<div class=sub>{E(f.StatusDetail)}</div></td><td>{Display.Signature(f.Signature)}<div class=sub>{E(f.Signer)}</div></td>" +
                       $"<td class=sub>{E(f.Sha256)}</td><td>{E(f.Path)}</td></tr>");
         sb.Append("</table></div>");

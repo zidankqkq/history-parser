@@ -12,13 +12,15 @@ namespace HistoryParser.Core.Collectors;
 public sealed class PrefetchCollector : ICollector
 {
     public string Name => "Prefetch";
+    /// <summary>Where the .pf files are (the tests point it at a folder of their own).</summary>
+    internal string Folder { get; init; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Prefetch");
 
     static readonly HashSet<string> LoadedExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".exe", ".dll", ".jar", ".ahk", ".py", ".pyw", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".hta", ".bat", ".cmd" };
 
     public int Collect(ScanContext ctx, CancellationToken ct)
     {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Prefetch");
+        string dir = Folder;
         if (!Directory.Exists(dir))
         {
             ctx.Check("Prefetch", "Prefetch folder", CheckState.Bad, "The Prefetch folder does not exist.");
@@ -30,23 +32,56 @@ public sealed class PrefetchCollector : ICollector
         ctx.PrefetchFileCount = files.Length;
         int items = 0, ownReads = 0, recycleRecords = 0;
         var unreadable = new List<string>();
+        var disguised = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); // each file is opened once, however many programs used it
+        var flagged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         DateTime? newestWrite = null, oldestWrite = null;
+        var sameContent = new Dictionary<string, List<(string Name, string Program, DateTime WrittenUtc)>>();
 
-        foreach (var file in files)
+        // Each file is read and unpacked by itself, so they are done several at a time. What is made of them below is
+        // still made one file after the other, in the folder's order.
+        var several = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8), CancellationToken = ct };
+        var parsed = new (PrefetchInfo? Pf, string Content)[files.Length];
+        try
+        {
+            Parallel.For(0, files.Length, several, i =>
+            {
+                try
+                {
+                    byte[] raw = SafeFile.ReadAllBytesShared(files[i]);
+                    parsed[i] = (PrefetchParser.Parse(raw), Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(raw)));
+                }
+                catch (Exception e) when (e is FormatException or IOException or InvalidDataException or OverflowException) { }
+            });
+            // Whether a file a record names is code under another kind's name is read from that file, once per file
+            // (see the loop below). Those reads do not depend on each other either: every answer is worked out ahead here.
+            var named = parsed.Where(p => p.Pf != null).SelectMany(p => p.Pf!.FileNames).Select(ctx.Paths.Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var ahead = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            Parallel.ForEach(named, several, p => ahead[p] = Analysis.SourceLists.IsDisguised(p));
+            foreach (var (path, isCode) in ahead) disguised[path] = isCode;
+        }
+        catch (AggregateException e)
+        {
+            // As when the files were read one by one: the first thing that went wrong, under its own name.
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.Flatten().InnerExceptions[0]).Throw();
+        }
+
+        for (int index = 0; index < files.Length; index++)
         {
             ct.ThrowIfCancellationRequested();
-            var fi = new FileInfo(file);
+            var fi = new FileInfo(files[index]);
             var written = fi.LastWriteTimeUtc;
             if (newestWrite == null || written > newestWrite) newestWrite = written;
             if (oldestWrite == null || written < oldestWrite) oldestWrite = written;
 
-            PrefetchInfo pf;
-            try { pf = PrefetchParser.Parse(SafeFile.ReadAllBytesShared(file)); }
-            catch (Exception e) when (e is FormatException or IOException or InvalidDataException or OverflowException)
+            if (parsed[index].Pf is not { } pf)
             {
                 unreadable.Add(fi.Name);
                 continue;
             }
+
+            string content = parsed[index].Content;
+            if (!sameContent.TryGetValue(content, out var twins)) sameContent[content] = twins = [];
+            twins.Add((fi.Name, pf.ExecutableName, written));
 
             string exePath = ResolveExecutablePath(pf, ctx.Paths);
             var lastRun = pf.RunTimesUtc.Count > 0 ? pf.RunTimesUtc[0] : (DateTime?)null;
@@ -63,6 +98,14 @@ public sealed class PrefetchCollector : ICollector
                 });
                 items++;
             }
+
+            // The record as Windows wrote it: every file it names, not only the kinds listed on their own below.
+            var record = new SourceRecord
+            {
+                Source = EvidenceSource.Prefetch, Path = exePath, TimeUtc = lastRun, Runs = pf.RunTimesUtc.ToList(), RunCount = pf.RunCount, Record = fi.Name,
+                Files = pf.FileNames.Select(ctx.Paths.Normalize).ToList(),
+            };
+            ctx.SourceRecords.Add(record);
 
             var exeKey = PathNormalizer.Key(exePath);
             bool java = pf.ExecutableName.Equals("JAVAW.EXE", StringComparison.OrdinalIgnoreCase) ||
@@ -108,6 +151,25 @@ public sealed class PrefetchCollector : ICollector
                 items++;
             }
 
+            // A program or library under a name that says it is something else ("notes.txt" that is a DLL).
+            foreach (var p in suite ? [] : record.Files)
+            {
+                if (!disguised.TryGetValue(p, out bool isCode)) disguised[p] = isCode = Analysis.SourceLists.IsDisguised(p);
+                if (!isCode) continue;
+                record.Disguised.Add(p);
+                if (!FileTypes.LooksHarmless(p)) continue; // .dat, .bin, .tmp: some programs do this, so it is marked in the record only
+                ctx.Add(new Evidence
+                {
+                    Source = EvidenceSource.Prefetch, Kind = EvidenceKind.LoadedModule, Path = p, TimeUtc = lastRun, Origin = pf.ExecutableName, ActualType = FileType.Dll,
+                    Detail = $"Listed in {fi.Name}: opened by {pf.ExecutableName}; its content is a Windows program or library although its name ends in \"{Path.GetExtension(p)}\"",
+                });
+                items++;
+                if (flagged.Add(p))
+                    ctx.Flag(Severity.High, FindingCategory.AntiForensics, $"Program code in a {Path.GetExtension(p)} file",
+                        $"{Path.GetFileName(p)} is a Windows program or library without a valid signature, but its name ends in \"{Path.GetExtension(p)}\". " +
+                        $"{pf.ExecutableName} opened it as it started ({fi.Name}). Prefetch says it was opened, not that its code ran.", p, lastRun);
+            }
+
             // Windows rewrites the .pf a few seconds after each launch, so the file can never
             // be older than the last run it records.
             if (lastRun is { } lr && written < lr - ctx.Options.Tolerance)
@@ -118,12 +180,34 @@ public sealed class PrefetchCollector : ICollector
             }
         }
 
+        ReportCopies(ctx, sameContent.Values);
         ReportHealth(ctx, files.Length, unreadable, newestWrite, oldestWrite);
         if (ownReads + recycleRecords > 0)
             ctx.Check("Prefetch", "Files read, not run", CheckState.Ok,
                 (ownReads > 0 ? $"{ownReads:N0} files this suite read during an earlier scan are not counted as loaded. " : "") +
                 (recycleRecords > 0 ? $"{recycleRecords:N0} Recycle Bin info records ($I…) read by other programs are not counted as programs." : ""));
         return items;
+    }
+
+    /// <summary>
+    /// Prefetch files with the very same bytes. Each one holds its own program's name, runs and files, so two cannot come out
+    /// alike: one was copied over another, which replaces that program's record while its file stays in the folder.
+    /// </summary>
+    static void ReportCopies(ScanContext ctx, IEnumerable<List<(string Name, string Program, DateTime WrittenUtc)>> groups)
+    {
+        var copies = groups.Where(g => g.Count > 1).ToList();
+        ctx.Check("Prefetch", "Prefetch files are each their own", copies.Count == 0 ? CheckState.Ok : CheckState.Bad,
+            copies.Count == 0 ? "No two files have the same content." : string.Join(" ", copies.Take(5).Select(g => $"Same content: {string.Join(", ", g.Select(f => f.Name))}.")));
+        foreach (var group in copies)
+        {
+            // The program's name inside the file says whose record it really is; the others were overwritten.
+            var replaced = group.Where(f => !Bypass.RecordingAudit.PrefetchName(f.Name).Equals(Bypass.RecordingAudit.PrefetchName(f.Program), StringComparison.OrdinalIgnoreCase)).ToList();
+            ctx.Flag(Severity.High, FindingCategory.AntiForensics, replaced.Count > 0 ? $"Prefetch record replaced: {replaced[0].Name}" : $"Prefetch file copied: {group[0].Name}",
+                $"{string.Join(" and ", group.Select(f => f.Name))} have exactly the same content, the record of {group[0].Program}. Every program's Prefetch file has its own " +
+                "name, run times and files in it, so Windows never writes two alike. " +
+                (replaced.Count > 0 ? $"What {string.Join(", ", replaced.Select(f => f.Name))} recorded about its own program was overwritten." : "One is a copy of the other."),
+                timeUtc: (replaced.Count > 0 ? replaced : group).Max(f => f.WrittenUtc));
+        }
     }
 
     /// <summary>

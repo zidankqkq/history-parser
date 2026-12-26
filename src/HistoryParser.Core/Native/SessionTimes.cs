@@ -131,14 +131,31 @@ public static partial class SessionTimes
         var games = new List<GameStart>();
         foreach (var record in opened)
         {
-            if (!IsGame(record.ToList(), record.Any(IsGameFile))) continue;
+            var files = record.ToList();
+            if (!IsGame(files, files.Any(IsGameFile))) continue;
             foreach (var run in prefetch.Where(e => e.Kind == EvidenceKind.Execution && e.TimeUtc.HasValue && record.Key.Equals(e.Origin, StringComparison.OrdinalIgnoreCase)))
-                games.Add(new GameStart { StartUtc = run.TimeUtc!.Value, Path = run.Path, Program = Path.GetFileName(run.Path), How = "Prefetch" });
+                if (RunsOnIt(run.Path, files))
+                    games.Add(new GameStart { StartUtc = run.TimeUtc!.Value, Path = run.Path, Program = Path.GetFileName(run.Path), How = "Prefetch" });
         }
         return games;
     }
 
-    [GeneratedRegex(@"^Listed in (\S+\.pf):", RegexOptions.IgnoreCase)]
+    /// <summary>
+    /// Prefetch lists every file a program opened, not only what it loaded: a tool that inspects the game opens the game's
+    /// Java runtime and graphics library too, and its record then looks like the game's. The game runs on a runtime that
+    /// sits under the folder of the program that was started (java's own <c>bin\server</c>, or a launcher's bundled
+    /// <c>runtime</c>); a tool that only reads one has it somewhere else. A program whose folder Prefetch could not give
+    /// is not ruled out.
+    /// </summary>
+    internal static bool RunsOnIt(string program, IEnumerable<string> opened)
+    {
+        if (program.StartsWith(@"?\", StringComparison.Ordinal) || Path.GetDirectoryName(program) is not { Length: > 0 } folder) return true;
+        string under = folder.TrimEnd('\\') + "\\";
+        return opened.Any(m => Path.GetFileName(m).Equals("jvm.dll", StringComparison.OrdinalIgnoreCase) && m.StartsWith(under, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The name can hold spaces ("TOOL (1).EXE-1A2B3C4D.pf"): everything up to the first ".pf:" is the name.
+    [GeneratedRegex(@"^Listed in (.+?\.pf):", RegexOptions.IgnoreCase)]
     private static partial Regex ListedIn();
 
     /// <summary>A file only the game opens: its graphics library, something in a .minecraft folder, a jar in a mods folder.</summary>

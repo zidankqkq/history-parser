@@ -15,9 +15,15 @@ namespace HistoryParser.Core.Collectors;
 /// </para>
 /// <list type="bullet">
 /// <item>the journal it names is no longer the drive's (a journal's id is the time it was created, so ids also give the order);</item>
-/// <item>it is the last request that named that journal, and the journal that came next was created within minutes of it.</item>
+/// <item>it is among the last requests that named that journal, and the journal that came next was created within minutes of it.</item>
 /// </list>
-/// The process name is whatever Windows logged, cut to 14 characters; it identifies nothing by itself.
+/// <para>
+/// A real deletion, as that PC logged one later (fsutil, 2026-11-29): two requests 0.6 ms apart for the old journal, the
+/// first from fsutil.exe and the second from the System process (process id 4), which carries the deletion out; then a
+/// new journal 10.6 seconds later. So the last request is the System process's and the one that asked is just before it.
+/// </para>
+/// The process name is whatever Windows logged, cut to 14 characters; it identifies nothing by itself. The System
+/// process is told by its process id, which no other program can have.
 /// </summary>
 internal static class JournalDeletes
 {
@@ -26,8 +32,17 @@ internal static class JournalDeletes
     /// <summary>How long after the request the next journal may appear and still be the result of it.</summary>
     internal static readonly TimeSpan Window = TimeSpan.FromMinutes(10);
 
-    public sealed record Request(DateTime TimeUtc, string Process, string Volume, ulong JournalId);
+    /// <summary>How close before the System process's own request the program's request sits. Measured: under a millisecond.</summary>
+    internal static readonly TimeSpan Burst = TimeSpan.FromSeconds(5);
 
+    /// <summary>The kernel's own process. Its id is fixed; a program cannot take it.</summary>
+    internal const int SystemPid = 4;
+
+    /// <param name="Pid">The process that logged the event; 0 when not known.</param>
+    /// <param name="CurrentUsn">How far the journal had got, as the event gives it. Zero in every request seen that did not delete anything.</param>
+    public sealed record Request(DateTime TimeUtc, string Process, string Volume, ulong JournalId, int Pid = 0, ulong CurrentUsn = 0);
+
+    /// <param name="Request">The request of the program that asked, not of the System process that carried it out.</param>
     /// <param name="DeletedCreatedUtc">When the deleted journal had been created (its id).</param>
     /// <param name="NextJournalId">The journal that replaced it; null when the drive has none now.</param>
     /// <param name="NextCreatedUtc">When that one was created.</param>
@@ -38,19 +53,24 @@ internal static class JournalDeletes
     {
         var list = new List<Request>();
         foreach (var r in Events.Read(Log, "*[System[EventID=501]]", 5000))
-            if (Parse(Events.Data(r), Events.Utc(r)) is { } request) list.Add(request);
+            if (Parse(Events.Data(r), Events.Utc(r), r.ProcessId ?? 0) is { } request) list.Add(request);
         return list;
     }
 
-    public static Request? Parse(IReadOnlyDictionary<string, string> data, DateTime? timeUtc)
+    public static Request? Parse(IReadOnlyDictionary<string, string> data, DateTime? timeUtc, int pid = 0)
     {
         if (timeUtc is not { } t) return null;
-        var id = (data.GetValueOrDefault("JournalId") ?? "").Trim();
-        if (id.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) id = id[2..];
-        if (!ulong.TryParse(id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong journal) || journal == 0) return null;
+        if (Hex(data.GetValueOrDefault("JournalId")) is not { } journal || journal == 0) return null;
         var volume = (data.GetValueOrDefault("VolumeName") ?? "").Trim().TrimEnd('\\');
         if (volume.Length == 0) return null;
-        return new Request(t, (data.GetValueOrDefault("ProcessName") ?? "").Trim(), volume, journal);
+        return new Request(t, (data.GetValueOrDefault("ProcessName") ?? "").Trim(), volume, journal, pid, Hex(data.GetValueOrDefault("CurrentUsn")) ?? 0);
+    }
+
+    static ulong? Hex(string? text)
+    {
+        var s = (text ?? "").Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
+        return ulong.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong value) ? value : null;
     }
 
     /// <summary>
@@ -66,17 +86,20 @@ internal static class JournalDeletes
         {
             ulong id = ids[i];
             if (id == currentJournalId) continue;
-            var last = mine.Where(r => r.JournalId == id).MaxBy(r => r.TimeUtc)!;
+            var named = mine.Where(r => r.JournalId == id).ToList();
+            var last = named.MaxBy(r => r.TimeUtc)!;
+            // The System process's request is Windows carrying the deletion out. Whoever asked is the request just before it.
+            var asked = named.Where(r => r.Pid != SystemPid && last.TimeUtc - r.TimeUtc <= Burst).MaxBy(r => r.TimeUtc) ?? last;
             var created = FileTime.ToUtc((long)id);
             if (i + 1 < ids.Count)
             {
                 // A later journal is known: the request deleted this one only if that journal followed it closely.
                 var next = FileTime.ToUtc((long)ids[i + 1]);
                 if (next is not { } n || n < last.TimeUtc.AddSeconds(-5) || n - last.TimeUtc > Window) continue;
-                result.Add(new Deletion(last, created, ids[i + 1], next));
+                result.Add(new Deletion(asked, created, ids[i + 1], next));
             }
             // No later journal at all: the drive has none now, and this is the last request that named the last one.
-            else result.Add(new Deletion(last, created, null, null));
+            else result.Add(new Deletion(asked, created, null, null));
         }
         return result;
     }

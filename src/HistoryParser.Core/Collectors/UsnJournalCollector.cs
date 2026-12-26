@@ -343,10 +343,12 @@ public sealed class UsnJournalCollector : ICollector
     {
         // The journal ID is the FILETIME at which the journal was created.
         var created = FileTime.ToUtc((long)journalId);
-        string coverage = order.Earliest is { } e ? $"covers {Util.When.L(e)} → {Util.When.L(order.Latest)}" : "is empty";
+        string holds = (order.Earliest is { } e ? $"holds {Util.When.L(e)} → {Util.When.L(order.Latest)}" : "holds nothing yet") +
+                       $" ({records:N0} records, up to {maxSize / (1024 * 1024)} MB)";
         var state = CheckState.Ok;
-        string detail = $"{records:N0} records, {coverage}, max size {maxSize / (1024 * 1024)} MB" +
-                        (created is { } c ? $", created {Util.When.L(c)}" : "") + ".";
+        DateTime? since = null;
+        // One thing a sentence: what the journal holds, then when it began. What happened to it, when something did, goes in front.
+        string detail = $"H{holds[1..]}." + (created is { } c ? $" Began {Util.When.L(c)}." : "");
 
         if (created is { } jc && ctx.OsInstallUtc is { } install && jc > install.AddDays(1) &&
             ctx.NowUtc - jc < TimeSpan.FromDays(30))
@@ -361,22 +363,26 @@ public sealed class UsnJournalCollector : ICollector
             if (!freshDrive)
             {
                 state = system ? CheckState.Bad : CheckState.Warning;
+                since = deletion != null ? deletion.Request.TimeUtc : jc;
                 if (deletion != null)
                 {
                     // Same fact, said with who and when: one finding, not two.
                     var (title, text) = DeletionFinding(letter, deletion, system);
-                    detail += $" Deleted and recreated: delete request from {JournalDeletes.Who(deletion.Request)} at {Util.When.L(deletion.Request.TimeUtc)}.";
+                    detail = $"Deleted by {JournalDeletes.Who(deletion.Request)} at {Util.When.L(deletion.Request.TimeUtc)}. The journal there now began {Util.When.L(jc)} and {holds}.";
                     ctx.Flag(system ? Severity.High : Severity.Medium, FindingCategory.AntiForensics, title, text, timeUtc: deletion.Request.TimeUtc);
                 }
                 else
+                {
+                    detail = $"Began {Util.When.L(jc)}, long after Windows was installed ({Util.When.L(install)}). It {holds}.";
                     ctx.Flag(system ? Severity.High : Severity.Medium, FindingCategory.AntiForensics, $"USN journal on {letter} was recreated recently",
                         $"The journal was created {Util.When.L(jc)}, long after Windows was installed ({Util.When.L(install)}). " +
                         "This happens when someone runs \"fsutil usn deletejournal\" to wipe file history." +
                         (system ? "" : " This is not the Windows drive, where Windows can also start a journal the first time something needs one."),
                         timeUtc: jc);
+                }
             }
         }
-        ctx.Check("USN Journal", $"Change journal {letter}", state, detail);
+        ctx.Check("USN Journal", $"Change journal {letter}", state, detail, since);
 
         foreach (var (before, after) in order.Rollbacks)
         {

@@ -47,6 +47,17 @@ public sealed class BypassContext
 
     public void Check(string area, string name, CheckState state, string detail) => Checks.Add(new IntegrityCheck(area, name, state, detail));
 
+    /// <summary>How long the parts of a check took (see <see cref="Collectors.ScanContext.Step"/>).</summary>
+    public ConcurrentBag<SourceStatus> Steps { get; } = new();
+
+    public StepTimer Step(string name) => new(this, name);
+
+    public readonly struct StepTimer(BypassContext ctx, string name) : IDisposable
+    {
+        readonly long _start = System.Diagnostics.Stopwatch.GetTimestamp();
+        public void Dispose() => ctx.Steps.Add(new SourceStatus(name, true, 0, "", System.Diagnostics.Stopwatch.GetElapsedTime(_start)));
+    }
+
     public ConcurrentBag<Finding> Findings { get; } = new();
     public ConcurrentBag<LogChannelInfo> Logs { get; } = new();
     public ConcurrentBag<RecordGap> RecordGaps { get; } = new();

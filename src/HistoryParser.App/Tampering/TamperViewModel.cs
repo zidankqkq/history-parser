@@ -209,12 +209,12 @@ public sealed class TamperViewModel : ObservableObject
     public string MachineLine => Report == null ? "" :
         $"{Report.History.Machine.ComputerName}  ·  {Report.History.Machine.OsVersion}  ·  {Report.History.Machine.UserName}";
     public string ScanLine => Report == null ? "" :
-        $"Scanned {Report.History.StartedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}  ·  booted {Report.History.Machine.BootTimeUtc.ToLocalTime():yyyy-MM-dd HH:mm}" +
+        $"Scanned {HistoryParser.Core.Util.When.L(Report.History.StartedUtc)}  ·  booted {HistoryParser.Core.Util.When.LMinute(Report.History.Machine.BootTimeUtc)}" +
         $"  ·  {Report.History.Machine.TimeZone}  ·  showing {TimeWindows.Label(Report.History.Window)}" + (Report.History.Machine.IsElevated ? "" : "  ·  NOT ELEVATED — results are incomplete");
     public int HighCount => Report?.Findings.Count(f => f.Severity == Severity.High) ?? 0;
     public int MediumCount => Report?.Findings.Count(f => f.Severity == Severity.Medium) ?? 0;
     public int LowCount => Report?.Findings.Count(f => f.Severity == Severity.Low) ?? 0;
-    public int FlaggedFindingCount => HighCount + MediumCount;
+    public int FlaggedFindingCount => HighCount;
     public long DeletedRecords => Report?.RecordGaps.Sum(g => g.Missing) ?? 0;
     public int UsbCount => Report?.UsbDevices.Count ?? 0;
     public int FlaggedArguments => Report?.Arguments.Count(a => a.Flagged) ?? 0;
@@ -224,7 +224,15 @@ public sealed class TamperViewModel : ObservableObject
     public int ClockChangeCount => Report?.History.ClockChanges.Count ?? 0;
     /// <summary>What on the Antivirus page deserves a look: protection that is off or was switched off, exclusions, and caught files that were kept.</summary>
     public int AntivirusFlags => Report == null ? 0 :
-        Report.Antivirus.Count(a => a.State is CheckState.Bad or CheckState.Warning) + Report.Defender.Count(d => d.Suspicious) + Report.Detections.Count(d => d.Kept);
+        Report.Antivirus.Count(a => a.State is CheckState.Bad or CheckState.Warning && !a.Before(Report.History.SinceUtc)) + Report.Defender.Count(d => d.Suspicious) + Report.Detections.Count(d => d.Kept);
+
+    /// <summary>What the antivirus was told to skip before the period the scan was asked for: in force now, listed under one line.</summary>
+    public IReadOnlyList<IntegrityCheck> AvEarlier { get; private set; } = [];
+    public bool HasAvEarlier => AvEarlier.Count > 0;
+    bool _showAvEarlier;
+    /// <summary>Closed again with every scan, period and report: what was opened for one is not open for the next.</summary>
+    public bool ShowAvEarlier { get => _showAvEarlier; set => Set(ref _showAvEarlier, value); }
+    public string AvEarlierLabel => AvEarlier.Count == 1 ? "1 exclusion from before this period" : $"{AvEarlier.Count} exclusions from before this period";
     /// <summary>The evidence services as they are now, for the Integrity &amp; services page.</summary>
     public IReadOnlyList<ServiceRow> ServicesList => Report?.Services ?? [];
     public IReadOnlyList<Finding> TopFindings => Report?.Findings.Take(8).ToList() ?? [];
@@ -289,6 +297,7 @@ public sealed class TamperViewModel : ObservableObject
         if (Report is not { } report)
         {
             foreach (var key in Pages.Keys) Bind(key, Array.Empty<object>());
+            AvEarlier = [];
             OnPropertyChanged(string.Empty);
             return;
         }
@@ -307,7 +316,9 @@ public sealed class TamperViewModel : ObservableObject
         Bind("Antivirus", report.Detections);
         Bind("AvChanges", report.Defender);
         // The state now is a handful of facts, all of them worth reading: "real-time protection: on" is an answer too.
-        Bind("AvNow", report.Antivirus, filtered: false);
+        AvEarlier = report.Antivirus.Where(a => a.Before(report.History.SinceUtc)).ToList();
+        _showAvEarlier = false;
+        Bind("AvNow", report.Antivirus.Where(a => !a.Before(report.History.SinceUtc)), filtered: false);
         OnPropertyChanged(string.Empty);
     }
 

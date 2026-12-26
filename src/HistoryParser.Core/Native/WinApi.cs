@@ -55,6 +55,45 @@ public static class WinApi
         return length > 0 && offset + length <= buf.Length ? System.Text.Encoding.Unicode.GetString(buf, offset, length) : null;
     }
 
+    /// <summary>
+    /// The environment variables a running process holds, read from its own memory; null when they cannot be read (no
+    /// access, a 32-bit process, a process that is going away). Read-only. A command line is not the only thing a
+    /// program is started with: Java, for one, also takes options from JAVA_TOOL_OPTIONS.
+    /// </summary>
+    public static Dictionary<string, string>? GetEnvironment(int pid)
+    {
+        if (IntPtr.Size != 8) return null;
+        using var h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid);
+        if (h.IsInvalid) return null;
+        if (!IsWow64Process(h, out bool wow64) || wow64) return null; // a 32-bit process keeps these elsewhere
+
+        // PROCESS_BASIC_INFORMATION (x64): PebBaseAddress at +8. PEB: ProcessParameters at +0x20.
+        // RTL_USER_PROCESS_PARAMETERS: Environment at +0x80, EnvironmentSize at +0x3F0.
+        var info = new byte[48];
+        if (NtQueryInformationProcess(h, ProcessBasicInformation, info, info.Length, out _) != 0) return null;
+        long peb = BitConverter.ToInt64(info, 8);
+        if (peb == 0 || Read(h, peb + 0x20, 8) is not { } p) return null;
+        long parameters = BitConverter.ToInt64(p, 0);
+        if (parameters == 0 || Read(h, parameters + 0x80, 8) is not { } e || Read(h, parameters + 0x3F0, 8) is not { } s) return null;
+        long environment = BitConverter.ToInt64(e, 0), size = BitConverter.ToInt64(s, 0);
+        if (environment == 0 || size <= 0 || size > 4 << 20) return null;
+        if (Read(h, environment, (int)size) is not { } block) return null;
+
+        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in System.Text.Encoding.Unicode.GetString(block).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = entry.IndexOf('=', 1); // names like "=C:" start with the sign itself
+            if (eq > 0) variables[entry[..eq]] = entry[(eq + 1)..];
+        }
+        return variables;
+
+        static byte[]? Read(Microsoft.Win32.SafeHandles.SafeProcessHandle process, long address, int length)
+        {
+            var buffer = new byte[length];
+            return ReadProcessMemory(process, (IntPtr)address, buffer, (UIntPtr)(uint)length, out var read) && (int)read == length ? buffer : null;
+        }
+    }
+
     public static ServiceSnapshot QueryService(string name)
     {
         int? startType = null;
@@ -104,6 +143,33 @@ public static class WinApi
     public static DateTime? GetKeyLastWriteUtc(RegistryKey key) =>
         RegQueryInfoKey(key.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
             IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out long ft) == 0 ? Util.FileTime.ToUtc(ft) : null;
+
+    /// <summary>
+    /// A time with no fraction of a second. Windows stamps registry keys and files to a ten-millionth of a second, so
+    /// this comes up by chance once in ten million; it is what a program leaves that sets a time itself.
+    /// </summary>
+    public static bool IsWholeSecond(DateTime time) => time.Ticks % TimeSpan.TicksPerSecond == 0;
+
+    /// <summary>
+    /// When the file system last changed a file's entry (content, name, times or attributes). Setting a file's dates
+    /// moves this one to the moment it was done. Null where it cannot be read or the file system keeps none.
+    /// </summary>
+    public static DateTime? FileChangeTimeUtc(string path)
+    {
+        using var handle = NativeMethods.CreateFile(path, NativeMethods.FILE_READ_ATTRIBUTES,
+            NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE | NativeMethods.FILE_SHARE_DELETE, IntPtr.Zero,
+            NativeMethods.OPEN_EXISTING, NativeMethods.FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+        if (handle.IsInvalid) return null;
+        if (!NativeMethods.GetFileInformationByHandleEx(handle, 0 /* FileBasicInfo */, out var info, System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.FILE_BASIC_INFO>())) return null;
+        // 0 where the file system keeps no such time (FAT); a date far in the future is not a time anything happened.
+        if (info.ChangeTime <= 0) return null;
+        try
+        {
+            var changed = DateTime.FromFileTimeUtc(info.ChangeTime);
+            return changed <= DateTime.UtcNow.AddDays(1) ? changed : null;
+        }
+        catch (ArgumentOutOfRangeException) { return null; }
+    }
 
     public static string SidToName(string sid)
     {
@@ -194,6 +260,6 @@ public static class BootInfo
     {
         var age = DateTime.UtcNow - StartUtc;
         string ago = age.TotalHours < 48 ? $"{age.TotalHours:0.#} hours ago" : $"{age.TotalDays:0.#} days ago";
-        return $"This boot began {StartUtc.ToLocalTime():d MMM, HH:mm}  ·  {ago}";
+        return $"This boot began {Util.When.Minute(StartUtc, DateTime.UtcNow)}  ·  {ago}";
     }
 }

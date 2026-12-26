@@ -32,8 +32,18 @@ public static class SelfTraces
     /// libraries that are still there count, so the name of the folder decides nothing by itself.
     /// </summary>
     static readonly System.Text.RegularExpressions.Regex RuntimeFolder = new(
-        @"\\\.net\\(?:" + string.Join("|", Apps.Concat(Parsers).Select(System.Text.RegularExpressions.Regex.Escape)) + @")(?: \(\d+\))?\\",
+        @"\\\.net\\(?:" + string.Join("|", Apps.Concat(Parsers).Concat(OwnFolderName()).Select(System.Text.RegularExpressions.Regex.Escape)) + @")(?: \(\d+\))?\\",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// The file this program was started from, whatever it has been renamed to ("HistoryParser (1).exe", "hp.exe"). Its
+    /// name decides nothing by itself: a file under it is ours only when it is byte-for-byte the running program.
+    /// </summary>
+    static readonly string OwnFileName = Path.GetFileName(Environment.ProcessPath ?? "");
+
+    /// <summary>The folder a published copy under its present name unpacks its runtime to; none for a developer build, whose host is dotnet's own.</summary>
+    static IEnumerable<string> OwnFolderName() =>
+        OneFile && Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "") is { Length: > 0 } name ? [name] : [];
 
     /// <summary>The suite's programs in plain words, for notes.</summary>
     const string SuiteText = "this screenshare suite (History Parser, Program Checker, Client Parser, Malware Checker, Cheat String Finder or Minecraft Scanner)";
@@ -46,10 +56,15 @@ public static class SelfTraces
         if (string.IsNullOrEmpty(path)) return Match.No;
         string name = Path.GetFileName(path);
         // Browsers save a second download as "HistoryParser (1).exe"; the version info below still has to agree.
-        bool ourName = Names.Contains(System.Text.RegularExpressions.Regex.Replace(name, @" \(\d+\)(?=\.exe$)", ""), StringComparer.OrdinalIgnoreCase);
+        bool suiteName = Names.Contains(System.Text.RegularExpressions.Regex.Replace(name, @" \(\d+\)(?=\.exe$)", ""), StringComparer.OrdinalIgnoreCase);
+        // A copy that was renamed is still this program. Its present name only decides which files are worth hashing:
+        // one of them is ours when it is the same bytes, and otherwise it is whatever else carries that name.
+        bool renamed = !suiteName && OneFile && OwnFileName.Length > 0 && name.Equals(OwnFileName, StringComparison.OrdinalIgnoreCase);
+        bool ourName = suiteName || renamed;
         bool runtimeFolder = InRuntimeFolder(path);
         if (!ourName && !runtimeFolder) return Match.No;
-        if (!File.Exists(path)) return ourName ? Match.NameOnly : Match.No;
+        if (!File.Exists(path)) return suiteName ? Match.NameOnly : Match.No;
+        if (renamed) return TrustedHashes.Value.Contains(Sha256(path) ?? "") ? Match.Yes : Match.No;
         if (!ourName)
         {
             // The runtime .NET unpacks for us is Microsoft's own libraries, validly signed, with a chain that ends in Microsoft's

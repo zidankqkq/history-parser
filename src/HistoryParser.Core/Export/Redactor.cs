@@ -38,6 +38,7 @@ public static class Redactor
         foreach (var f in r.Files) FromPath(f.Path);
         foreach (var e in r.Timeline) FromPath(e.Path);
         foreach (var c in r.Commands) AddUser(c.User);
+        foreach (var x in r.SourceRecords) { FromPath(x.Path); foreach (var file in x.Files) FromPath(file); }
 
         string pc = r.Machine.ComputerName;
         // Longest first so "zidan.smith" is replaced before "zidan".
@@ -116,6 +117,11 @@ public static class Redactor
             {
                 Command = clean(c.Command), Source = clean(c.Source), Detail = clean(c.Detail),
                 User = string.IsNullOrEmpty(c.User) ? "" : UserMask,
+            }).ToList(),
+            NotScanned = r.NotScanned,
+            SourceRecords = r.SourceRecords.Select(x => x with
+            {
+                Path = clean(x.Path), User = x.User.Length > 0 ? UserMask : "", Files = x.Files.Select(clean).ToList(), Disguised = x.Disguised.Select(clean).ToList(),
             }).ToList(),
             // Folder history is personal and no longer judged by name, so a redacted export leaves it out.
             Folders = [],

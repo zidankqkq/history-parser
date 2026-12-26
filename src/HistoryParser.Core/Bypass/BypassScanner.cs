@@ -13,6 +13,19 @@ public static class BypassScanner
     public static Task<BypassReport> RunAsync(ScanOptions options, ArgumentRules rules, IProgress<ScanProgress>? progress = null,
         CancellationToken ct = default) => Task.Run(() => Run(options, rules, progress, ct), ct);
 
+    internal static readonly (string Name, Func<BypassContext, CancellationToken, int> Run)[] Audits =
+    [
+        ("Antivirus", AntivirusAudit.Run),
+        ("Event logs", LogAudit.Run),
+        ("Services", ServiceAudit.Run),
+        ("USB devices", UsbAudit.Run),
+        ("Program arguments", ArgumentAudit.Run),
+        ("Evidence files", ArtifactAudit.Run),
+        // Records only mean something while they are still being written and still name what really runs.
+        ("Recording", RecordingAudit.Run),
+        ("Running programs", ProcessImageAudit.Run),
+    ];
+
     public static BypassReport Run(ScanOptions options, ArgumentRules rules, IProgress<ScanProgress>? progress = null, CancellationToken ct = default)
     {
         options.IncludeArtifactFiles = true;
@@ -22,26 +35,16 @@ public static class BypassScanner
         var history = Scanner.Run(options, new Progress<ScanProgress>(p =>
             progress?.Report(p with { Message = p.Message == "Done" ? "Execution history read" : p.Message, Total = p.Total + 13 })), ct);
 
-        var ctx = new BypassContext(history, rules, options.Keywords) { ReadGameLogs = options.ReadGameLogs };
+        var ctx = new BypassContext(history, rules, options.Keywords) { ReadGameLogs = options.ReadGameLogs && !options.Skip.Contains(ScanCatalog.GameLogs) };
         // History Parser checks only that the execution records can be trusted: are the recording services and settings
         // healthy, were logs or evidence files tampered with, and were any record-erasing commands/arguments run. Cheat and
         // bypass detection (injection, drivers, the running game, blocking, boot, hardware) lives in the other tools.
         // The antivirus is here as a record like the others: what it caught, when it was switched off, what it was told to skip.
-        (string Name, Func<BypassContext, CancellationToken, int> Run)[] audits =
-        [
-            ("Antivirus", AntivirusAudit.Run),
-            ("Event logs", LogAudit.Run),
-            ("Services", ServiceAudit.Run),
-            ("USB devices", UsbAudit.Run),
-            ("Program arguments", ArgumentAudit.Run),
-            ("Evidence files", ArtifactAudit.Run),
-            // Records only mean something while they are still being written and still name what really runs.
-            ("Recording", RecordingAudit.Run),
-            ("Running programs", ProcessImageAudit.Run),
-        ];
+        var audits = Audits.Where(a => !options.Skip.Contains(a.Name)).ToArray();
         int baseCount = history.Sources.Count + 3, done = 0;
         var statuses = new ConcurrentBag<SourceStatus>();
-        Parallel.ForEach(audits, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 4, 8), CancellationToken = ct }, audit =>
+        Parallel.ForEach(Partitioner.Create(audits, EnumerablePartitionerOptions.NoBuffering),
+            new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 4, 8), CancellationToken = ct }, audit =>
         {
             progress?.Report(new ScanProgress($"Checking {audit.Name}…", baseCount + done, baseCount + audits.Length));
             var sw = Stopwatch.StartNew();
@@ -63,6 +66,7 @@ public static class BypassScanner
         });
 
         CrossCheckUsb(ctx);
+        history.Phases.AddRange(ctx.Steps.OrderByDescending(s => s.Duration));
 
         // The recording checks belong with the history scan's own on the integrity page: one list of "is this PC still
         // recording". The older audits report through Route; each of those rows is a check too.
@@ -71,7 +75,9 @@ public static class BypassScanner
             string.IsNullOrEmpty(r.Detail) ? r.Value : $"{r.Value}. {r.Detail}")));
         history.Checks.Sort((a, b) => string.CompareOrdinal(a.Area, b.Area) is var area and not 0 ? area : string.CompareOrdinal(a.Name, b.Name));
 
+        // The audits' own findings get their level the way the history scan's already have (see Verdict).
         var findings = Analysis.SelfTraces.Mark(HistoryFindings(history).Concat(ctx.Findings), history.Files)
+            .Select(f => Analysis.Verdict.Apply(f, history.Machine.BootTimeUtc, history.StartedUtc))
             .GroupBy(f => (f.Title, f.Path, f.TimeUtc)).Select(g => g.First())
             .OrderByDescending(f => f.Severity).ThenByDescending(f => f.TimeUtc ?? DateTime.MinValue).ToList();
 
@@ -139,7 +145,9 @@ public static class BypassScanner
         var history = Scanner.Trim(r.History, window, gameStartUtc);
         var kept = history.Files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var dropped = r.History.Files.Select(f => f.Path).Where(p => !kept.Contains(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var findings = r.Findings.Where(f => f.TimeUtc is { } t ? t >= s : f.Path == null || !dropped.Contains(f.Path)).ToList();
+        var findings = r.Findings.Where(f => f.TimeUtc is { } t ? t >= s
+            : f.NotAfterUtc is { } latest && latest < s ? false   // no time of its own, and no later than a moment before the period
+            : f.Path == null || !dropped.Contains(f.Path)).ToList();
         return Copy(r, history, Shown(findings), t => t is not { } v || v >= s);
     }
 
@@ -176,7 +184,20 @@ public static class BypassScanner
         f.Category is FindingCategory.Integrity or FindingCategory.ClockTampering or FindingCategory.AntiForensics or FindingCategory.Driver ||
         f.Title.StartsWith("Name matches tool keyword", StringComparison.Ordinal) || // cleaners and time-changers
         (f.Category == FindingCategory.Deletion && f.Title.Contains("refetch", StringComparison.Ordinal)) ||
-        (f.Category == FindingCategory.TimelineInconsistency && f.Severity >= Severity.Medium));
+        (f.Category == FindingCategory.TimelineInconsistency && (f.Grade ?? f.Severity) >= Severity.Medium));
+
+    /// <summary>
+    /// A report read from a file, with every finding at the level this build gives it. A report made by an older build
+    /// holds that build's grades; they are judged here from the same facts, so one report reads the same in every copy
+    /// of this build. What an older build never recorded (the latest an undated command can be) cannot be added.
+    /// </summary>
+    public static BypassReport Judged(BypassReport r)
+    {
+        Analysis.Verdict.Apply(r.History);
+        Analysis.Verdict.Apply(r.Findings, r.History.Machine.BootTimeUtc, r.History.StartedUtc);
+        r.Findings.Sort(Analysis.Verdict.Order);
+        return r;
+    }
 
     /// <summary>Programs that ran from a USB drive (matched by drive letter or because their drive is gone).</summary>
     static void CrossCheckUsb(BypassContext ctx)

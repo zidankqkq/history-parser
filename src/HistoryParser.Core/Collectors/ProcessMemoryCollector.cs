@@ -25,6 +25,8 @@ public sealed class ProcessMemoryCollector : ICollector
     /// <summary>The Java heap is one huge region of game objects; paths live in the smaller native heaps.</summary>
     const long MaxJavaRegion = 256L << 20;
     const int MinStringLength = 8;
+    /// <summary>Paths with characters outside ASCII whose file and folder are both gone, by how often each was met (see <see cref="Keep"/>).</summary>
+    readonly Dictionary<string, (int Times, string Label, int Pid, string Raw)> _unusual = new(StringComparer.OrdinalIgnoreCase);
 
     static readonly Regex PathPattern = new(
         @"(?:[a-zA-Z]:\\|\\Device\\HarddiskVolume\d+\\)[^<>:""|?*\r\n\t\0]{1,260}?\.(?:exe|dll|jar)(?![a-zA-Z0-9])",
@@ -74,7 +76,52 @@ public sealed class ProcessMemoryCollector : ICollector
             failures.Add("SeDebugPrivilege could not be enabled (not running as administrator?)");
         if (failures.Count > 0)
             ctx.Check("Memory", "Process access", CheckState.Warning, string.Join("; ", failures));
+
+        int kept = 0;
+        foreach (var (path, met) in _unusual.Where(u => Keep(false, false, u.Value.Times)))
+        {
+            Hit(ctx, met.Label, met.Pid, path, met.Raw, Unusual(path, $"the same text was met {met.Times} times in memory"));
+            kept++;
+        }
+        items += kept;
+        if (_unusual.Count > 0)
+            ctx.Check("Memory", "Paths with unusual characters", CheckState.Ok,
+                $"{_unusual.Count} paths with characters outside ASCII point at nothing on this PC. " +
+                (kept > 0 ? $"{kept} met more than once are listed. " : "") +
+                (_unusual.Count > kept ? $"{_unusual.Count - kept} met only once are left out as damaged text." : ""));
         return items;
+    }
+
+    /// <summary>
+    /// Whether a path with characters outside ASCII is listed. Memory that was partly written over gives text with stray
+    /// characters in it, which is not a path anything ran from; a path that really has such a character (a letter of
+    /// another alphabet that looks like a Latin one, a space that cannot be seen) is one way to keep a program out of
+    /// lists that expect plain letters. So it is listed when something stands for it: the file is there, its folder is
+    /// there (the usual case: the program was deleted, the folder was not), or the same text was met more than once.
+    /// </summary>
+    internal static bool Keep(bool fileExists, bool folderExists, int timesMet) => fileExists || folderExists || timesMet >= 2;
+
+    /// <summary>What the row says about such a path: which characters, and why it is listed although no file is there.</summary>
+    internal static string Unusual(string path, string because)
+    {
+        var odd = path.Where(c => c > 0x7F).Distinct().Take(6).Select(c => $"U+{(int)c:X4}");
+        return $"The path has characters outside ASCII ({string.Join(", ", odd)}) and its file is not there now; listed because {because}";
+    }
+
+    static bool FolderExists(string path)
+    {
+        try { return Path.GetDirectoryName(path) is { Length: > 3 } folder && Directory.Exists(folder); }
+        catch (Exception e) when (e is ArgumentException or PathTooLongException) { return false; }
+    }
+
+    static void Hit(ScanContext ctx, string label, int pid, string path, string raw, string note = "")
+    {
+        ctx.MemoryHits.Add(new MemoryHit { Process = label, Pid = pid, Path = path, Raw = Clip(Util.Secrets.Mask(raw)) });
+        ctx.Add(new Evidence
+        {
+            Source = EvidenceSource.ProcessMemory, Kind = EvidenceKind.Presence, Path = path, Origin = label,
+            Detail = note.Length > 0 ? $"Found in {label}. {note}" : $"Found in {label}",
+        });
     }
 
     int OnString(ScanContext ctx, string label, int pid, string s, HashSet<string> seen)
@@ -84,7 +131,7 @@ public sealed class ProcessMemoryCollector : ICollector
         {
             if (seen.Add($"{pid}|dps|{dps.Name}|{dps.Time}"))
             {
-                ctx.MemoryHits.Add(new MemoryHit { Process = label, Pid = pid, Path = dps.Name, RecordedTime = dps.Time, Raw = Clip(s) });
+                ctx.MemoryHits.Add(new MemoryHit { Process = label, Pid = pid, Path = dps.Name, RecordedTime = dps.Time, Raw = Clip(Util.Secrets.Mask(s)) });
                 ctx.Add(new Evidence
                 {
                     Source = EvidenceSource.ProcessMemory, Kind = EvidenceKind.Presence, Path = "?\\" + dps.Name,
@@ -97,16 +144,19 @@ public sealed class ProcessMemoryCollector : ICollector
         foreach (Match m in PathPattern.Matches(s))
         {
             var path = ctx.Paths.Normalize(CleanPath(m.Value));
-            // Partly overwritten heap strings produce paths with stray non-ASCII characters. Keep a
-            // non-ASCII path only when it resolves to a real file (e.g. a user name in another script).
-            if (path.Any(c => c > 0x7F) && !File.Exists(path)) continue;
-            if (!seen.Add($"{pid}|{path}")) continue;
-            ctx.MemoryHits.Add(new MemoryHit { Process = label, Pid = pid, Path = path, Raw = Clip(s) });
-            ctx.Add(new Evidence
+            string note = "";
+            if (path.Any(c => c > 0x7F) && !File.Exists(path))
             {
-                Source = EvidenceSource.ProcessMemory, Kind = EvidenceKind.Presence, Path = path, Origin = label,
-                Detail = $"Found in {label}",
-            });
+                if (!FolderExists(path))
+                {
+                    // Neither is there: counted, and listed once every process was read if it was met again (see Keep).
+                    _unusual[path] = _unusual.TryGetValue(path, out var met) ? met with { Times = met.Times + 1 } : (1, label, pid, s);
+                    continue;
+                }
+                note = Unusual(path, "its folder is there");
+            }
+            if (!seen.Add($"{pid}|{path}")) continue;
+            Hit(ctx, label, pid, path, s, note);
             added++;
         }
         return added;
@@ -187,8 +237,19 @@ public static class StringExtractor
     {
         if (i < 0 || i + 1 >= d.Length) return false;
         char c = (char)(d[i] | (d[i + 1] << 8));
-        return c is >= ' ' and < (char)0x7F || (c >= 0xA0 && c < 0xD800 && char.IsLetterOrDigit(c));
+        return c is >= ' ' and < (char)0x7F || (c >= 0xA0 && c < 0xD800 && InFileNames(c));
     }
+
+    /// <summary>
+    /// A character a file name can hold and a person can put there: letters and digits of any alphabet, and also marks,
+    /// punctuation, symbols, the spaces that are not the ordinary one and the characters that take no room at all. The
+    /// last kinds matter most: a name with a space that cannot be seen in it used to end the text right there, and the
+    /// path with it. Characters no alphabet has (unassigned, private use) and line breaks still end it.
+    /// </summary>
+    static bool InFileNames(char c) => char.GetUnicodeCategory(c) is not
+        (System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.OtherNotAssigned or
+         System.Globalization.UnicodeCategory.PrivateUse or System.Globalization.UnicodeCategory.Surrogate or
+         System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator);
 
     static bool WideText(ReadOnlySpan<byte> d, int i) =>
         WidePrintable(d, i) || (i >= 0 && i + 1 < d.Length && d[i + 1] == 0 && d[i] is (byte)'\r' or (byte)'\n' or (byte)'\t');
@@ -206,9 +267,16 @@ public static class StringExtractor
         byte[][] asciiNeedles, byte[][] wideNeedles, bool multiLine = false)
     {
         var hits = new List<int>();
+        var wideHits = new List<int>();
         int max = multiLine ? MaxRun : int.MaxValue / 4;
 
-        Collect(data, asciiNeedles, hits);
+        // File names are found in one pass over the data, in any mix of capitals; other needles one search each.
+        if (ReferenceEquals(asciiNeedles, FileNeedlesAscii) && ReferenceEquals(wideNeedles, FileNeedlesWide)) FileHits(data, hits, wideHits);
+        else
+        {
+            Collect(data, asciiNeedles, hits);
+            Collect(data, wideNeedles, wideHits);
+        }
         int lastEnd = -1;
         foreach (var pos in hits)
         {
@@ -220,10 +288,8 @@ public static class StringExtractor
             lastEnd = e;
         }
 
-        hits.Clear();
-        Collect(data, wideNeedles, hits);
         lastEnd = -1;
-        foreach (var pos in hits)
+        foreach (var pos in wideHits)
         {
             if (pos < lastEnd) continue;
             int s = pos, e = pos;
@@ -232,6 +298,37 @@ public static class StringExtractor
             if ((e - s) / 2 >= minLength) onString(Encoding.Unicode.GetString(data[s..e]));
             lastEnd = e;
         }
+    }
+
+    /// <summary>
+    /// Where ".exe", ".dll", ".jar" (in any capitals: Windows keeps the spelling a file was given, so ".eXe" is as much a
+    /// program as ".exe") and the DPS marker "!!" stand, as plain bytes and as two-byte characters. One pass: every dot
+    /// and exclamation mark is found with a vector search and the few bytes after it are looked at.
+    /// </summary>
+    static void FileHits(ReadOnlySpan<byte> d, List<int> ascii, List<int> wide)
+    {
+        int i = 0;
+        while (i < d.Length)
+        {
+            int at = d[i..].IndexOfAny((byte)'.', (byte)'!');
+            if (at < 0) break;
+            i += at;
+            if (d[i] == (byte)'!')
+            {
+                if (i + 1 < d.Length && d[i + 1] == (byte)'!') ascii.Add(i);
+                else if (i + 3 < d.Length && d[i + 1] == 0 && d[i + 2] == (byte)'!' && d[i + 3] == 0) wide.Add(i);
+            }
+            else if (i + 3 < d.Length && IsProgramExtension(d[i + 1], d[i + 2], d[i + 3])) ascii.Add(i);
+            else if (i + 7 < d.Length && d[i + 1] == 0 && d[i + 3] == 0 && d[i + 5] == 0 && d[i + 7] == 0 &&
+                     IsProgramExtension(d[i + 2], d[i + 4], d[i + 6])) wide.Add(i);
+            i++;
+        }
+    }
+
+    static bool IsProgramExtension(byte a, byte b, byte c)
+    {
+        int x = a | 0x20, y = b | 0x20, z = c | 0x20; // a letter in lower case; anything else stays something else
+        return (x == 'e' && y == 'x' && z == 'e') || (x == 'd' && y == 'l' && z == 'l') || (x == 'j' && y == 'a' && z == 'r');
     }
 
     static void Collect(ReadOnlySpan<byte> data, byte[][] needles, List<int> hits)

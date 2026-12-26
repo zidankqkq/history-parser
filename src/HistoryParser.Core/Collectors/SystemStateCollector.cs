@@ -75,6 +75,44 @@ public sealed class SystemStateCollector : ICollector
                 ctx.Check("Prefetch", "EnablePrefetcher", CheckState.Unknown, "Value not present (Windows uses its default).");
                 break;
         }
+        if (key != null && WinApi.GetKeyLastWriteUtc(key) is { } written) CheckPrefetchKeyTime(ctx, written, value);
+    }
+
+    /// <summary>
+    /// Windows writes this key once while it starts (BootId and BaseTime) and, on the PC this was checked on, not again
+    /// until the next full start: not in five days of use and not on waking from a Fast Startup shutdown. So a later write
+    /// is a change made while Windows was running. Switching Prefetch off, running something and switching it back on
+    /// leaves the value as it was and this time behind.
+    /// </summary>
+    internal static void CheckPrefetchKeyTime(ScanContext ctx, DateTime written, object? value)
+    {
+        var after = written - ctx.BootUtc;
+        if (after > TimeSpan.FromMinutes(5))
+        {
+            string gap = Analysis.Correlator.FormatGap(after);
+            ctx.Check("Prefetch", "Prefetch settings key", CheckState.Bad, $"Last written {Util.When.L(written)}, {gap} after Windows started.");
+            ctx.Flag(Severity.Medium, FindingCategory.Integrity, "Prefetch settings written after Windows started",
+                $"The registry key that holds the Prefetch setting was last written {Util.When.L(written)}, {gap} after Windows started " +
+                $"({Util.When.L(ctx.BootUtc)}). Windows writes that key once as it starts, so a later write is a value changed while Windows " +
+                $"was running. EnablePrefetcher is {value ?? "not set"} now, which is also what it shows after being switched off and back on. " +
+                "A program run while it was off has no Prefetch file. Whether a Windows update or a restart of the SysMain service also writes " +
+                "the key has not been counted, so this is listed and not flagged.", timeUtc: written);
+        }
+        else if (after < -TimeSpan.FromMinutes(5))
+            ctx.Check("Prefetch", "Prefetch settings key", CheckState.Warning,
+                $"Last written {Util.When.L(written)}, before Windows started ({Util.When.L(ctx.BootUtc)}). Windows normally writes it as it starts; " +
+                "it does not when the SysMain service is off.");
+        else
+            ctx.Check("Prefetch", "Prefetch settings key", CheckState.Ok, $"Last written {Util.When.L(written)}, as Windows started.");
+
+        if (WinApi.IsWholeSecond(written))
+        {
+            ctx.Check("Prefetch", "Prefetch settings key time", CheckState.Bad, $"{Util.When.L(written)} exactly, with no fraction of a second.");
+            ctx.Flag(Severity.High, FindingCategory.Integrity, "Registry key time was set by a program: Prefetch settings",
+                $"The Prefetch settings key says it was last written at {Util.When.L(written)} exactly, with no fraction of a second. Windows stamps a " +
+                "key to a ten-millionth of a second, so a whole second comes up by chance once in ten million writes. A program that gives a key " +
+                "another time, to hide when it was changed, writes whole seconds.");
+        }
     }
 
     static void CheckService(ScanContext ctx, Watched w, IReadOnlyList<DateTime> updates)

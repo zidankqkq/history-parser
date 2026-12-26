@@ -44,7 +44,31 @@ public static class LogAudit
             if (info != null) { ctx.Logs.Add(info); items++; }
         }
         items += ServiceShutdowns(ctx);
+        items += LockedFiles(ctx, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"winevt\Logs"));
         return items;
+    }
+
+    /// <summary>
+    /// Log files marked read-only: the log still reads as enabled and nothing new can be written to it. Windows sets no such
+    /// attribute (0 of 392 log files on a normal PC, 2026-12-25). Copies Windows archived ("Archive-…") are not live logs.
+    /// </summary>
+    internal static int LockedFiles(BypassContext ctx, string folder)
+    {
+        List<FileInfo> files;
+        try { files = new DirectoryInfo(folder).EnumerateFiles("*.evtx", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }).ToList(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ctx.Check("Event logs", "Log file attributes", CheckState.Unknown, "The folder could not be read - run as administrator to check this.");
+            return 0;
+        }
+        var locked = files.Where(f => (f.Attributes & FileAttributes.ReadOnly) != 0 && !f.Name.StartsWith("Archive-", StringComparison.OrdinalIgnoreCase)).ToList();
+        ctx.Check("Event logs", "Log file attributes", locked.Count == 0 ? CheckState.Ok : CheckState.Bad,
+            locked.Count == 0 ? $"{files.Count} log files, none read-only." : $"Read-only: {string.Join(", ", locked.Take(10).Select(f => f.Name))}.");
+        foreach (var f in locked.Take(20))
+            ctx.Flag(Severity.High, FindingCategory.LogTampering, $"Event log file locked: {f.Name.Replace("%4", "/")}",
+                $"{f.Name} is marked read-only, so Windows cannot write new events to it, although the log reads as enabled and its service runs. " +
+                "Windows never sets that on a log it uses.", f.FullName, f.LastWriteTimeUtc);
+        return files.Count;
     }
 
     static LogChannelInfo? Inspect(BypassContext ctx, EventLogSession session, Channel ch, CancellationToken ct)

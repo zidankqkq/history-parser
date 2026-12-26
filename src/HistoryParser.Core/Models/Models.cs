@@ -28,6 +28,14 @@ public enum EvidenceSource
     LoadedDriver,
     /// <summary>A file picked in an Open / Save dialog, or a program that showed one.</summary>
     FileDialog,
+    /// <summary>The last time Windows updated a program's jump list (Search\JumplistData): it was started or open then.</summary>
+    JumpListTime,
+    /// <summary>The last time Windows' memory diagnostics looked at a running program (RADAR). File name only.</summary>
+    Radar,
+    /// <summary>The first time a program used Windows' network connection libraries (a Tracing key). File name only.</summary>
+    Tracing,
+    /// <summary>What Task Scheduler says a task last started, and when.</summary>
+    ScheduledTask,
 }
 
 /// <summary>What the evidence says happened to the file.</summary>
@@ -76,6 +84,8 @@ public enum FindingCategory
     Boot,
     Hardware,
     Injection,
+    /// <summary>A kind an older version had and this one no longer does. Only in reports opened from file.</summary>
+    Other,
 }
 
 public enum CheckState { Ok, Warning, Bad, Unknown }
@@ -99,6 +109,39 @@ public sealed record Evidence
     public string? RelatedPath { get; init; }
 }
 
+/// <summary>
+/// One record of one source as the source itself keeps it: a Prefetch file, a BAM entry, a file or driver Amcache lists. The
+/// merged file list is built from <see cref="Evidence"/>; these are kept beside it so a source can be read on its own.
+/// </summary>
+public sealed record SourceRecord
+{
+    public required EvidenceSource Source { get; init; }
+    public required string Path { get; init; }
+    /// <summary>Prefetch and BAM: the last run. Amcache: when Windows wrote the record, which is not a run time.</summary>
+    public DateTime? TimeUtc { get; init; }
+    /// <summary>Every run time a Prefetch file keeps, newest first.</summary>
+    public List<DateTime> Runs { get; init; } = new();
+    public int? RunCount { get; init; }
+    /// <summary>The Prefetch file's name, "BAM" or "DAM", or a driver's service.</summary>
+    public string Record { get; init; } = "";
+    public string User { get; init; } = "";
+    /// <summary>A BAM entry that was deleted and read back from the registry file.</summary>
+    public bool IsDeletedEntry { get; init; }
+    /// <summary>In Amcache's list of drivers rather than its list of program files.</summary>
+    public bool IsDriver { get; init; }
+    /// <summary>Every file a Prefetch file names, whatever its kind.</summary>
+    public List<string> Files { get; init; } = new();
+    /// <summary>The ones of <see cref="Files"/> that hold a program under another kind of name, without a valid signature.</summary>
+    public List<string> Disguised { get; init; } = new();
+    public string Publisher { get; init; } = "";
+    public string Product { get; init; } = "";
+    public string Version { get; init; } = "";
+    public string Sha1 { get; init; } = "";
+    public FileStatus Status { get; set; } = FileStatus.Unknown;
+    public SignatureStatus Signature { get; set; } = SignatureStatus.NotChecked;
+    public string? Signer { get; set; }
+}
+
 public sealed record Finding
 {
     public required Severity Severity { get; init; }
@@ -109,9 +152,24 @@ public sealed record Finding
     public DateTime? TimeUtc { get; init; }
     /// <summary>Left by this screenshare suite itself, not by the player (see SelfTraces).</summary>
     public bool ByThisTool { get; init; }
+    /// <summary>
+    /// What the check that raised it graded it, before <see cref="Analysis.Verdict"/> decided the level it is shown at. Kept so
+    /// the level can be worked out again (a report opened later, another build) from the same grade. Null in older reports.
+    /// </summary>
+    public Severity? Grade { get; init; }
+    /// <summary>
+    /// For a finding with no time of its own: the latest it can have happened (the last write of the history file or
+    /// registry key it was read from). A finding that cannot be later than the period's start is not part of the period.
+    /// </summary>
+    public DateTime? NotAfterUtc { get; init; }
 }
 
-public sealed record IntegrityCheck(string Area, string Name, CheckState State, string Detail);
+/// <param name="SinceUtc">When what the check reports came about (an exclusion was added, a journal was deleted), where that is known.</param>
+public sealed record IntegrityCheck(string Area, string Name, CheckState State, string Detail, DateTime? SinceUtc = null)
+{
+    /// <summary>What the check reports came about before the period the scan was asked for: still true now, but not new.</summary>
+    public bool Before(DateTime? periodStartUtc) => SinceUtc is { } since && periodStartUtc is { } start && since < start;
+}
 
 public sealed record SourceStatus(string Name, bool Success, int Items, string Message, TimeSpan Duration);
 
@@ -149,11 +207,22 @@ public sealed record CommandEntry
     public string User { get; init; } = "";
     /// <summary>Exact time when the source records one; most histories only keep order.</summary>
     public DateTime? TimeUtc { get; init; }
+    /// <summary>
+    /// For an entry with no time: the latest it can have been typed, which is when its history file or registry key was last
+    /// written. It says "not after", never "at".
+    /// </summary>
+    public DateTime? NotAfterUtc { get; init; }
     /// <summary>Position within its source, newest = highest, so order is kept when there is no time.</summary>
     public int Order { get; init; }
     public string Detail { get; init; } = "";
     /// <summary>Why the command is suspicious (anti-forensics), or null.</summary>
     public string? Suspicion { get; init; }
+    /// <summary>
+    /// Code PowerShell wrote for itself, not something a person typed or a script file held: the wrapper it generates
+    /// for each built-in module of the "cmdletization" kind (scheduled tasks, network adapters, Defender settings) the
+    /// first time a command of that module is used. Lists keep these out of the way; a rule that matches one still flags it.
+    /// </summary>
+    public bool Generated { get; init; }
 }
 
 public sealed record MachineInfo
@@ -295,6 +364,8 @@ public sealed class ScanResult
     public required List<Finding> Findings { get; init; }
     public required List<IntegrityCheck> Checks { get; init; }
     public required List<SourceStatus> Sources { get; init; }
+    /// <summary>How long each step after the reading took (verifying, building, hashing). Empty in older reports.</summary>
+    public List<SourceStatus> Phases { get; init; } = new();
     public required List<ClockChange> ClockChanges { get; init; }
     public required List<MemoryHit> MemoryHits { get; init; }
     public List<CommandEntry> Commands { get; init; } = new();
@@ -302,6 +373,10 @@ public sealed class ScanResult
     public List<Bypass.ServiceEvent> ServiceEvents { get; init; } = new();
     /// <summary>Folders (and archives) opened in Explorer, from the ShellBags; most recent first.</summary>
     public List<FolderVisit> Folders { get; init; } = new();
+    /// <summary>What Prefetch, BAM and Amcache hold, record by record. Empty in a report saved before these were kept.</summary>
+    public List<SourceRecord> SourceRecords { get; init; } = new();
+    /// <summary>What the person scanning left out (see <see cref="ScanCatalog"/>). An empty list there means "not looked at", never "nothing found".</summary>
+    public List<string> NotScanned { get; init; } = new();
     /// <summary>True for a copy made with "Hide private details" (names masked, personal history removed).</summary>
     public bool PrivateDetailsHidden { get; init; }
     /// <summary>The time range chosen before the scan; only things from <see cref="SinceUtc"/> on are kept.</summary>
@@ -315,6 +390,8 @@ public sealed class ScanOptions
 {
     public bool ScanProcessMemory { get; set; } = true;
     public bool ReadUsnJournal { get; set; } = true;
+    /// <summary>Names of the collectors and checks to leave out (see <see cref="ScanCatalog"/>).</summary>
+    public HashSet<string> Skip { get; set; } = new();
     /// <summary>Walk the whole System event log to look for out-of-order timestamps (slower).</summary>
     public bool CheckEventLogOrdering { get; set; } = true;
     public bool InspectFiles { get; set; } = true;
@@ -395,8 +472,15 @@ public static class TimeWindows
 
     /// <summary>
     /// Undated findings describe the PC's state now (a service disabled, a log turned off) and always stay;
-    /// dated ones stay when they fall in the window; ones about a file stay when that file is kept.
+    /// dated ones stay when they fall in the window; ones about a file stay when that file is kept. An undated one that is
+    /// known to be no later than a time before the window (a line of a history file last written before it) is outside it.
     /// </summary>
     public static bool Keep(Finding f, DateTime since, ISet<string>? keptFiles = null) =>
-        f.TimeUtc is { } t ? t >= since : f.Path == null || keptFiles == null || keptFiles.Contains(f.Path);
+        f.TimeUtc is { } t ? t >= since
+        : f.NotAfterUtc is { } latest && latest < since ? false
+        : f.Path == null || keptFiles == null || keptFiles.Contains(f.Path);
+
+    /// <summary>The same for a command: one with a time by that time, one without by the latest it can have been typed.</summary>
+    public static bool Keep(CommandEntry c, DateTime since) =>
+        c.TimeUtc is { } t ? t >= since : c.NotAfterUtc is not { } latest || latest >= since;
 }

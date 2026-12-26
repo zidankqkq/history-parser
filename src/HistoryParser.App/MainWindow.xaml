@@ -21,20 +21,38 @@
     <Window.Resources>
         <cv:LocalTimeConverter x:Key="Time" />
         <cv:ToneBrushConverter x:Key="Tone" />
+        <cv:CheckToneConverter x:Key="CheckTone" />
         <cv:EqualsToVisibilityConverter x:Key="PageVis" />
         <cv:EqualsToBoolConverter x:Key="Is" />
         <cv:VisibleWhenConverter x:Key="Vis" />
         <cv:StatusTextConverter x:Key="StatusText" />
         <cv:CategoryTextConverter x:Key="CategoryText" />
+        <cv:LevelTextConverter x:Key="LevelText" />
 
-        <!-- Severity pill -->
+        <!-- A finding's level: Flagged, Listed or Background -->
         <DataTemplate x:Key="SeverityPill">
             <Border CornerRadius="{StaticResource RadiusS}" Padding="8,2" HorizontalAlignment="Left"
                     Background="{Binding Severity, Converter={StaticResource Tone}, ConverterParameter=soft}">
-                <TextBlock Text="{Binding Severity}" FontSize="11" FontWeight="SemiBold"
+                <TextBlock Text="{Binding Severity, Converter={StaticResource LevelText}}" FontSize="11" FontWeight="SemiBold"
                            Foreground="{Binding Severity, Converter={StaticResource Tone}}" />
             </Border>
         </DataTemplate>
+
+        <!-- One record of a file, in the opened row. -->
+        <DataTemplate x:Key="EvidenceRecord">
+                                                                    <!-- One record: where it came from and what it says happened and when, then the record's own words under it at full width. -->
+                                                                    <StackPanel Margin="0,0,0,14">
+                                                                        <DockPanel>
+                                                                            <Border DockPanel.Dock="Left" CornerRadius="{StaticResource RadiusS}" Padding="8,2" Background="{StaticResource Surface3}" VerticalAlignment="Center">
+            <TextBlock Text="{Binding SourceText}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSub}" />
+                                                                            </Border>
+                                                                            <cv:TimeText DockPanel.Dock="Right" Utc="{Binding Time}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                   Foreground="{StaticResource TextSub}" VerticalAlignment="Center" />
+                                                                            <TextBlock Text="{Binding KindText}" FontSize="12.5" FontWeight="SemiBold" Margin="9,0,8,0" VerticalAlignment="Center" />
+                                                                        </DockPanel>
+                                                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Sub}" FontSize="12" Margin="0,5,0,0" />
+                                                                    </StackPanel>
+                                                                </DataTemplate>
 
         <!-- Finding card (Overview, Findings, Inconsistencies) -->
         <DataTemplate x:Key="FindingCard">
@@ -47,7 +65,7 @@
                     <Border CornerRadius="7,0,0,7" Background="{Binding Severity, Converter={StaticResource Tone}}" />
                     <StackPanel Grid.Column="1" Margin="14,11,14,12">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding TimeUtc, Converter={StaticResource Time}}"
+                            <cv:TimeText DockPanel.Dock="Right" Utc="{Binding TimeUtc}"
                                        Foreground="{StaticResource TextFaint}" FontSize="12" FontFamily="{StaticResource MonoFont}" />
                             <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SeverityPill}" Margin="0,0,10,0" />
                             <TextBlock Text="{Binding Category, Converter={StaticResource CategoryText}}" Foreground="{StaticResource TextFaint}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -548,7 +566,15 @@
                 <!-- A scan made without administrator rights is partial, and says so above every page: the lists still fill up, so
                      nothing else on a page shows what is missing from it. -->
                 <Border DockPanel.Dock="Top" Visibility="{Binding HasResults, Converter={StaticResource Vis}}">
-                    <Border Background="{StaticResource HighSoft}" BorderBrush="#5A2A30" BorderThickness="0,0,0,1" Padding="28,7,20,7"
+                  <StackPanel>
+                    <Border Background="{StaticResource Surface2}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="28,7,20,7" Visibility="{Binding ScanChosen, Converter={StaticResource Vis}}">
+                        <TextBlock Text="{Binding NotScannedText}" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding NotScannedText}" />
+                    </Border>
+                    <!-- Other rules than the built-in ones decided what was flagged: said on every page, as a scan with fewer rules looks the same as a clean one. -->
+                    <Border Background="{StaticResource MediumSoft}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="28,7,20,7" Visibility="{Binding RulesNotice, Converter={StaticResource Vis}}">
+                        <TextBlock Text="{Binding RulesNotice}" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding RulesNotice}" />
+                    </Border>
+                    <Border Background="{StaticResource HighSoft}" BorderBrush="{StaticResource HighLine}" BorderThickness="0,0,0,1" Padding="28,7,20,7"
                             Visibility="{Binding ScanPartial, Converter={StaticResource Vis}}">
                         <DockPanel>
                             <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="12,5" Margin="14,0,0,0" VerticalAlignment="Center"
@@ -558,17 +584,37 @@
                             <TextBlock Text="{Binding PartialText}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding PartialText}" />
                         </DockPanel>
                     </Border>
+                  </StackPanel>
                 </Border>
                 <Grid>
 
                     <!-- ===== Start ===== -->
                     <ScrollViewer Visibility="{Binding IsReady, Converter={StaticResource Vis}}" VerticalScrollBarVisibility="Auto">
                         <StackPanel MaxWidth="1100" Margin="32,28,32,28">
-                            <TextBlock Text="Screenshare scan" Style="{StaticResource H1}" FontSize="28"
+                            <TextBlock Text="Screenshare scan" Style="{StaticResource H1}"
                                        ToolTip="Reads what Windows itself records about the programs and commands that ran (Prefetch, BAM, PCA, UserAssist, ShimCache, Jump Lists, the change journal, event logs, the Recycle Bin, shell history, process memory), cross-checks the times, and checks whether those records can be trusted. It does not judge cheats by name: that is the job of Program Checker and Client Parser." />
+                            <!-- What a screenshare asks of the PC before anything is read. -->
+                            <WrapPanel Margin="0,8,0,0">
+                                <TextBlock Style="{StaticResource Sub}" Text="{Binding BootText}" />
+                                <TextBlock Style="{StaticResource Sub}" Text="   ·   " Visibility="{Binding SignInFact, Converter={StaticResource Vis}}" />
+                                <TextBlock Style="{StaticResource Sub}" Text="{Binding SignInFact}" />
+                                <TextBlock Style="{StaticResource Sub}" Text="   ·   " Visibility="{Binding GameFact, Converter={StaticResource Vis}}" />
+                                <TextBlock Text="{Binding GameFact}" FontWeight="SemiBold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+                                            <Setter Property="Foreground" Value="{StaticResource Text}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding GameRunning}" Value="False">
+                                                    <Setter Property="Foreground" Value="{StaticResource Medium}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </WrapPanel>
 
                             <Border Margin="0,22,0,0" CornerRadius="{StaticResource RadiusL}" Padding="16,12" Background="{StaticResource HighSoft}"
-                                    BorderBrush="#5A2A30" BorderThickness="1"
+                                    BorderBrush="{StaticResource HighLine}" BorderThickness="1"
                                     Visibility="{Binding IsElevated, Converter={StaticResource Vis}, ConverterParameter=invert}">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Command="{Binding RestartElevatedCommand}"
@@ -583,56 +629,83 @@
 
                             <!-- Period: what the results open on. The scan reads everything whatever is chosen; a narrower period can be picked afterwards without scanning again. -->
                             <Border Style="{StaticResource Card}" Margin="0,20,0,0">
-                                <StackPanel>
-                                    <DockPanel>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE7E8;" FontSize="12" Foreground="{StaticResource TextFaint}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                            <TextBlock Text="{Binding BootText}" Style="{StaticResource Sub}" FontSize="12" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <TextBlock Text="Period" Style="{StaticResource H2}"
-                                                   ToolTip="What the results open on. Everything is read and cross-checked whatever is chosen; hashes and signatures are checked for the files in this period. A narrower period can be picked afterwards, in the title bar, without scanning again." />
-                                    </DockPanel>
-                                    <WrapPanel Margin="0,12,0,0">
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Game}" Content="Since the game started" ToolTip="From the start of the game that is running. With no game running, since sign-in." />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=SignIn}" Content="Since sign-in" ToolTip="From when this user signed in. One boot can span several sign-ins, so this is often later than the boot." />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=ThisBoot}" Content="This boot" />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Day}" Content="24 hours" />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=ThreeDays}" Content="3 days" />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Week}" Content="7 days" />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Month}" Content="30 days" />
-                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=All}" Content="Everything" />
+                                <DockPanel MinHeight="40">
+                                    <TextBlock Text="Period" Style="{StaticResource H2}" Width="150" VerticalAlignment="Center"
+                                               ToolTip="What the results open on. Everything is read and cross-checked whatever is chosen; hashes and signatures are checked for the files in this period. A narrower period can be picked afterwards, in the title bar, without scanning again." />
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Game}" Content="Since the game started" ToolTip="From the start of the game that is running. With no game running, since sign-in." />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=SignIn}" Content="Since sign-in" ToolTip="From when this user signed in. One boot can span several sign-ins, so this is often later than the boot." />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=ThisBoot}" Content="This boot" />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Day}" Content="24 hours" />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=ThreeDays}" Content="3 days" />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Week}" Content="7 days" />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=Month}" Content="30 days" />
+                                        <RadioButton Style="{StaticResource Chip}" GroupName="window" Margin="0,2,6,2" IsChecked="{Binding ScanWindow, Converter={StaticResource Is}, ConverterParameter=All}" Content="Everything" />
                                     </WrapPanel>
-                                </StackPanel>
+                                </DockPanel>
                             </Border>
-
-                            <!-- Detection rules: defaults or a custom set for this screenshare -->
-                            <TextBlock Text="Detection rules" Style="{StaticResource H2}" Margin="0,22,0,0"
-                                       ToolTip="Which record-tampering commands and launch arguments get flagged. History Parser judges by what a command does to the records, not by program names." />
-                            <Grid Margin="0,12,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition />
-                                </Grid.ColumnDefinitions>
-                                <RadioButton Style="{StaticResource ChoiceCard}" GroupName="rules"
-                                             IsChecked="{Binding RulesMode, Converter={StaticResource Is}, ConverterParameter=Default}">
+                            <!-- What to scan: a line saying what is chosen, and the list behind it. -->
+                            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                                <DockPanel MinHeight="40">
+                                    <ToggleButton x:Name="ScanPickToggle" DockPanel.Dock="Right" Style="{StaticResource HiddenToggle}" Tag="&#xE71C;" VerticalAlignment="Center" Margin="16,0,0,0">
+                                        <TextBlock Text="Choose" />
+                                    </ToggleButton>
+                                    <TextBlock Text="What to scan" Style="{StaticResource H2}" Width="150" VerticalAlignment="Center" />
+                                    <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ScanPickDetail}">
+                                        <Run Text="{Binding ScanPickText, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="   " /><Run Text="{Binding ScanPickDetail, Mode=OneWay}" Foreground="{StaticResource TextFaint}" FontSize="12.5" />
+                                    </TextBlock>
+                                </DockPanel>
+                            </Border>
+                            <Popup x:Name="ScanPickPopup" IsOpen="{Binding IsChecked, ElementName=ScanPickToggle, Mode=TwoWay}" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                                   PlacementTarget="{Binding ElementName=ScanPickToggle}" Placement="Left" VerticalOffset="-120" HorizontalOffset="-8">
+                                <Border Style="{StaticResource PopupCard}" Width="800">
                                     <StackPanel>
-                                        <TextBlock Text="Use default rules" FontWeight="SemiBold" FontSize="14" />
-                                        <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,0">
-                                            <Run Text="{Binding RulesSourceLabel, Mode=OneWay}" /><Run Text=" — " /><Run Text="{Binding DefaultRulesSummary, Mode=OneWay}" />
+                                        <DockPanel Margin="0,0,0,14">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                <Button Style="{StaticResource LinkButton}" Command="{Binding PickAllCommand}" Content="Everything" FontSize="12.5" />
+                                                <Button Style="{StaticResource LinkButton}" Command="{Binding PickNoneCommand}" Content="Nothing" FontSize="12.5" Margin="16,0,0,0" />
+                                            </StackPanel>
+                                            <TextBlock><Run Text="What to scan" FontWeight="SemiBold" FontSize="14" /><Run Text="   " /><Run Text="{Binding ScanPickText, Mode=OneWay}" Foreground="{StaticResource TextSub}" /></TextBlock>
+                                        </DockPanel>
+                                        <ItemsControl ItemsSource="{Binding ScanGroups}">
+                                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Margin="0,0,16,0">
+                                                        <CheckBox Style="{StaticResource PickBox}" IsChecked="{Binding All}" Margin="0,0,0,8"><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /></CheckBox>
+                                                        <ItemsControl ItemsSource="{Binding Items}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate><CheckBox Style="{StaticResource PickBox}" IsChecked="{Binding On}" Content="{Binding Label}" ToolTip="{Binding Tip}" Margin="0,3" /></DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+
+                            <!-- Detection rules: the built-in set, or a custom one for this screenshare. The same row as the two above it. -->
+                            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                                <DockPanel MinHeight="40">
+                                    <!-- This one opens the editor below, not a menu: nothing else closes it, so it has to take the second press itself. -->
+                                    <ToggleButton x:Name="CustomizeToggle" DockPanel.Dock="Right" Style="{StaticResource HiddenToggle}" Tag="&#xE70F;" VerticalAlignment="Center" Margin="16,0,0,0"
+                                                  IsHitTestVisible="True" IsChecked="{Binding CustomRules}" ToolTip="Edit the flagged commands and program-argument rules for this screenshare, or load your server's rules file.">
+                                        <TextBlock Text="Customize" />
+                                    </ToggleButton>
+                                    <TextBlock Text="Detection rules" Style="{StaticResource H2}" Width="150" VerticalAlignment="Center"
+                                               ToolTip="Which record-tampering commands and launch arguments get flagged. History Parser judges by what a command does to the records, not by program names." />
+                                    <Grid VerticalAlignment="Center">
+                                        <TextBlock TextTrimming="CharacterEllipsis" Visibility="{Binding RulesEdited, Converter={StaticResource Vis}, ConverterParameter=invert}">
+                                            <Run Text="{Binding RulesSourceLabel, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="   " /><Run Text="{Binding DefaultRulesSummary, Mode=OneWay}" Foreground="{StaticResource TextFaint}" FontSize="12.5" />
                                         </TextBlock>
-                                    </StackPanel>
-                                </RadioButton>
-                                <RadioButton Grid.Column="2" Style="{StaticResource ChoiceCard}" GroupName="rules"
-                                             IsChecked="{Binding RulesMode, Converter={StaticResource Is}, ConverterParameter=Custom}">
-                                    <StackPanel>
-                                        <TextBlock Text="Customize rules" FontWeight="SemiBold" FontSize="14" />
-                                        <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,0"
-                                                   Text="Edit the flagged commands and program-argument rules for this screenshare, or load your server's rules file." />
-                                    </StackPanel>
-                                </RadioButton>
-                            </Grid>
-
+                                        <TextBlock TextTrimming="CharacterEllipsis" Visibility="{Binding RulesEdited, Converter={StaticResource Vis}}">
+                                            <Run Text="Custom" FontWeight="SemiBold" /><Run Text="   " /><Run Text="edited below, for this scan only" Foreground="{StaticResource TextFaint}" FontSize="12.5" />
+                                        </TextBlock>
+                                    </Grid>
+                                </DockPanel>
+                            </Border>
                             <Border Style="{StaticResource Card}" Margin="0,12,0,0" Visibility="{Binding IsCustomRules, Converter={StaticResource Vis}}">
                                 <StackPanel>
                                     <DockPanel>
@@ -695,14 +768,14 @@
                             </Border>
 
                             <Border Margin="0,12,0,0" CornerRadius="{StaticResource RadiusL}" Padding="14,10" Background="{StaticResource HighSoft}"
-                                    BorderBrush="#5A2A30" BorderThickness="1" Visibility="{Binding RulesError, Converter={StaticResource Vis}}">
+                                    BorderBrush="{StaticResource HighLine}" BorderThickness="1" Visibility="{Binding RulesError, Converter={StaticResource Vis}}">
                                 <DockPanel>
                                     <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" Foreground="{StaticResource High}" Margin="0,0,10,0" VerticalAlignment="Top" />
                                     <TextBlock Text="{Binding RulesError}" TextWrapping="Wrap" Foreground="{StaticResource Text}" FontSize="12.5" />
                                 </DockPanel>
                             </Border>
                             <Border Margin="0,12,0,0" CornerRadius="{StaticResource RadiusL}" Padding="14,10" Background="{StaticResource HighSoft}"
-                                    BorderBrush="#5A2A30" BorderThickness="1" Visibility="{Binding Tamper.RulesError, Converter={StaticResource Vis}}">
+                                    BorderBrush="{StaticResource HighLine}" BorderThickness="1" Visibility="{Binding Tamper.RulesError, Converter={StaticResource Vis}}">
                                 <DockPanel>
                                     <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" Foreground="{StaticResource High}" Margin="0,0,10,0" VerticalAlignment="Top" />
                                     <TextBlock TextWrapping="Wrap" Foreground="{StaticResource Text}" FontSize="12.5">
@@ -711,25 +784,23 @@
                                 </DockPanel>
                             </Border>
 
-                            <Border Style="{StaticResource Card}" Margin="0,16,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="Options" Style="{StaticResource H2}" />
-                                    <UniformGrid Columns="3" Margin="0,2,0,0">
-                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding ScanMemory}" Content="Scan memory" Margin="0,12,20,0" ToolTip="Finds traces of programs in Explorer, Java and Windows services. Adds a few seconds." />
-                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding InspectFiles}" Content="Check signatures and hashes" Margin="0,12,20,0" ToolTip="Spots disguised, renamed or modified programs, and tells routine files from the rest. Turn off for a quicker scan." />
-                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding ReadGameLogs}" Content="Read game and launcher logs" Margin="0,12,20,0" ToolTip="Checks launch arguments in up to 90 days of game and launcher logs. Adds a few seconds." />
-                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding HidePrivate}" Content="Hide private details in reports" Margin="0,12,20,0" ToolTip="Saved reports mask the PC and user names and leave out personal history (the same switch is in the sidebar)." />
-                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding AutoSave}" Content="Save the report automatically" Margin="0,12,20,0" ToolTip="Writes an HTML and a JSON report to a &quot;Screenshare reports&quot; folder on this Desktop when the scan ends." />
-                                    </UniformGrid>
-                                </StackPanel>
+                            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                                <DockPanel MinHeight="40">
+                                    <TextBlock Text="Options" Style="{StaticResource H2}" Width="150" VerticalAlignment="Center" />
+                                    <WrapPanel VerticalAlignment="Center">
+                                                                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding InspectFiles}" Content="Check signatures and hashes" Margin="0,3,32,3" ToolTip="Spots disguised, renamed or modified programs, and tells routine files from the rest. Turn off for a quicker scan." />
+                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding HidePrivate}" Content="Hide private details in reports" Margin="0,3,32,3" ToolTip="Saved reports mask the PC and user names and leave out personal history (the same switch is in the sidebar)." />
+                                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding AutoSave}" Content="Save the report automatically" Margin="0,3,32,3" ToolTip="Writes an HTML and a JSON report to a &quot;Screenshare reports&quot; folder on this Desktop when the scan ends." />
+                                    </WrapPanel>
+                                </DockPanel>
                             </Border>
 
                             <StackPanel Orientation="Horizontal" Margin="0,24,0,0">
                                 <Button Style="{StaticResource PrimaryButton}" Command="{Binding StartScanCommand}" Padding="26,12" FontSize="14">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Style="{StaticResource Icon}" Text="&#xE768;" FontSize="13" Margin="0,0,10,0" />
-                                        <TextBlock Text="Start scan with default rules" Visibility="{Binding IsCustomRules, Converter={StaticResource Vis}, ConverterParameter=invert}" />
-                                        <TextBlock Text="Start scan with custom rules" Visibility="{Binding IsCustomRules, Converter={StaticResource Vis}}" />
+                                        <TextBlock Text="Start scan with default rules" Visibility="{Binding RulesEdited, Converter={StaticResource Vis}, ConverterParameter=invert}" />
+                                        <TextBlock Text="Start scan with custom rules" Visibility="{Binding RulesEdited, Converter={StaticResource Vis}}" />
                                     </StackPanel>
                                 </Button>
                                 <Button Style="{StaticResource GhostButton}" Command="{Binding OpenReportCommand}" Padding="18,12" Margin="12,0,0,0" FontSize="14">
@@ -786,14 +857,17 @@
                                 <DockPanel>
                                     <!-- The findings by strength: the count, and the way in to exactly those. -->
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="16,2,0,0">
-                                        <Button Style="{StaticResource GhostButton}" Padding="14,8" Margin="0,0,8,0" Command="{Binding NavigateCommand}" CommandParameter="Findings:High" ToolTip="Show High findings">
-                                            <TextBlock><Run Text="High" Foreground="{StaticResource TextSub}" />  <Run Text="{Binding HighCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource High}" /></TextBlock>
+                                        <Button Style="{StaticResource GhostButton}" Padding="14,8" Margin="0,0,8,0" Command="{Binding NavigateCommand}" CommandParameter="Findings:High"
+                                                ToolTip="Shows tampering, or a run with no everyday reason, in this session or true of the PC now">
+                                            <TextBlock><Run Text="Flagged" Foreground="{StaticResource TextSub}" />  <Run Text="{Binding HighCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource High}" /></TextBlock>
                                         </Button>
-                                        <Button Style="{StaticResource GhostButton}" Padding="14,8" Margin="0,0,8,0" Command="{Binding NavigateCommand}" CommandParameter="Findings:Medium" ToolTip="Show Medium findings">
-                                            <TextBlock><Run Text="Medium" Foreground="{StaticResource TextSub}" />  <Run Text="{Binding MediumCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource Medium}" /></TextBlock>
+                                        <Button Style="{StaticResource GhostButton}" Padding="14,8" Margin="0,0,8,0" Command="{Binding NavigateCommand}" CommandParameter="Findings:Medium"
+                                                ToolTip="Has everyday reasons too, or is older than this session: a question to ask">
+                                            <TextBlock><Run Text="Listed" Foreground="{StaticResource TextSub}" />  <Run Text="{Binding MediumCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource Medium}" /></TextBlock>
                                         </Button>
-                                        <Button Style="{StaticResource GhostButton}" Padding="14,8" Command="{Binding NavigateCommand}" CommandParameter="Findings:Low" ToolTip="Show Low findings">
-                                            <TextBlock><Run Text="Low" Foreground="{StaticResource TextSub}" />  <Run Text="{Binding LowCount, Mode=OneWay}" FontWeight="SemiBold" /></TextBlock>
+                                        <Button Style="{StaticResource GhostButton}" Padding="14,8" Command="{Binding NavigateCommand}" CommandParameter="Findings:Low"
+                                                ToolTip="Kept so that nothing is removed, and out of the way">
+                                            <TextBlock><Run Text="Background" Foreground="{StaticResource TextSub}" />  <Run Text="{Binding LowCount, Mode=OneWay}" FontWeight="SemiBold" /></TextBlock>
                                         </Button>
                                     </StackPanel>
                                     <StackPanel>
@@ -833,7 +907,7 @@
                                                                     <ColumnDefinition Width="Auto" />
                                                                     <ColumnDefinition Width="22" />
                                                                 </Grid.ColumnDefinitions>
-                                                                <Ellipse Width="8" Height="8" HorizontalAlignment="Left" VerticalAlignment="Center" Fill="{Binding State, Converter={StaticResource Tone}}" />
+                                                                <Ellipse Width="8" Height="8" HorizontalAlignment="Left" VerticalAlignment="Center" Fill="{Binding Dot, Converter={StaticResource Tone}}" />
                                                                 <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center" />
                                                                 <TextBlock Grid.Column="2" Text="{Binding Text}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text}">
                                                                     <TextBlock.Style>
@@ -850,10 +924,13 @@
                                                                 <Border Grid.Column="3" Margin="12,0,0,0" VerticalAlignment="Center" Visibility="{Binding Count, Converter={StaticResource Vis}}">
                                                                     <Border.Style>
                                                                         <Style TargetType="Border" BasedOn="{StaticResource Count}">
-                                                                            <Setter Property="Background" Value="{StaticResource MediumSoft}" />
+                                                                            <Setter Property="Background" Value="{StaticResource LowSoft}" />
                                                                             <Style.Triggers>
                                                                                 <DataTrigger Binding="{Binding State}" Value="Bad">
                                                                                     <Setter Property="Background" Value="{StaticResource HighSoft}" />
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding State}" Value="Warning">
+                                                                                    <Setter Property="Background" Value="{StaticResource MediumSoft}" />
                                                                                 </DataTrigger>
                                                                             </Style.Triggers>
                                                                         </Style>
@@ -861,10 +938,13 @@
                                                                     <TextBlock Text="{Binding Count}" FontWeight="SemiBold">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock" BasedOn="{StaticResource CountText}">
-                                                                                <Setter Property="Foreground" Value="{StaticResource Medium}" />
+                                                                                <Setter Property="Foreground" Value="{StaticResource Low}" />
                                                                                 <Style.Triggers>
                                                                                     <DataTrigger Binding="{Binding State}" Value="Bad">
                                                                                         <Setter Property="Foreground" Value="{StaticResource High}" />
+                                                                                    </DataTrigger>
+                                                                                    <DataTrigger Binding="{Binding State}" Value="Warning">
+                                                                                        <Setter Property="Foreground" Value="{StaticResource Medium}" />
                                                                                     </DataTrigger>
                                                                                 </Style.Triggers>
                                                                             </Style>
@@ -972,15 +1052,14 @@
                         </ScrollViewer>
 
                         <!-- File pages: one list with a tab per kind of file -->
-                        <Grid Visibility="{Binding IsFilePage, Converter={StaticResource Vis}}" Margin="28,22,28,24">
+                        <Grid Visibility="{Binding FilesNav, Converter={StaticResource Vis}}" Margin="28,22,28,24">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
                             <TextBlock Text="Programs &amp; files" Style="{StaticResource H1}" VerticalAlignment="Center" HorizontalAlignment="Left" ToolTip="{Binding FilePageSubtitle}" />
-
                             <!-- One surface: the kinds of file as tabs, the filters for the list, the list, and the panel for the row picked. -->
-                            <Border Grid.Row="1" Style="{StaticResource Workspace}" Margin="0,16,0,0">
+                            <Border Grid.Row="1" Style="{StaticResource Workspace}" Margin="0,16,0,0" Visibility="{Binding IsFilePage, Converter={StaticResource Vis}}">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
@@ -991,31 +1070,31 @@
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Programs}"
                                                          ToolTip="Everything that was started: programs that ran, and the jars and scripts run through Java or an interpreter">
-                                                <TextBlock><Run Text="All that ran" /> <Run Text="{Binding ProgramCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="{Binding FirstTabLabel, Mode=OneWay}" /> <Run Text="{Binding TabCounts[Programs], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Executables}"
                                                          ToolTip="Every .exe any source mentions: run, loaded, or only seen in a cache or in memory">
-                                                <TextBlock><Run Text="Executables" /> <Run Text="{Binding ExeCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="Executables" /> <Run Text="{Binding TabCounts[Executables], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Jars}"
                                                          ToolTip="Every .jar: run by Java, opened by another program, or only seen. The How column says which">
-                                                <TextBlock><Run Text="JARs" /> <Run Text="{Binding JarCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="JARs" /> <Run Text="{Binding TabCounts[Jars], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Dlls}"
                                                          ToolTip="Every library a program loaded, or that was seen in memory, caches or the change journal. Injected modules show up here">
-                                                <TextBlock><Run Text="DLLs" /> <Run Text="{Binding DllCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="DLLs" /> <Run Text="{Binding TabCounts[Dlls], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Scripts}"
                                                          ToolTip="Scripts an interpreter opened or a source mentions: .bat, .cmd, .ps1, .vbs, .py, .ahk and the like">
-                                                <TextBlock><Run Text="Scripts" /> <Run Text="{Binding ScriptCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="Scripts" /> <Run Text="{Binding TabCounts[Scripts], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Drivers}"
                                                          ToolTip="Kernel drivers (.sys): loaded now, installed as a service, or seen created or deleted">
-                                                <TextBlock><Run Text="Drivers" /> <Run Text="{Binding DriverCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="Drivers" /> <Run Text="{Binding TabCounts[Drivers], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="filekind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Deleted}"
                                                          ToolTip="Files that ran or loaded and are now deleted, recycled, renamed or missing">
-                                                <TextBlock><Run Text="Deleted" /> <Run Text="{Binding DeletedCount, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                <TextBlock><Run Text="Deleted" /> <Run Text="{Binding TabCounts[Deleted], Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                             </RadioButton>
                                         </StackPanel>
                                     </Border>
@@ -1036,8 +1115,40 @@
                                             <WrapPanel VerticalAlignment="Center">
                                                 <TextBox x:Name="FileSearchBox" Style="{StaticResource SearchBox}" ToolTip="Every word must be in the row. !word leaves rows with it out. &quot;Quotes&quot; keep words together." Width="300" Tag="Search name, path, hash, source…  (Ctrl+F)"
                                                          Text="{Binding FileSearch, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,14,8" />
+                                                <!-- Which sources: their own records, or the merged files without the ones a source has. -->
+                                                <ToggleButton x:Name="SourcesToggle" Style="{StaticResource HiddenToggle}" Tag="&#xE71C;" Margin="0,0,8,8" VerticalAlignment="Center" ToolTip="Which sources are listed">
+                                                    <TextBlock Text="{Binding SourceFilterText}" MaxWidth="420" TextTrimming="CharacterEllipsis" />
+                                                </ToggleButton>
+                                                <Button Style="{StaticResource LinkButton}" Command="{Binding ClearSourcesCommand}" Content="Clear" FontSize="12.5" Margin="0,0,12,8" VerticalAlignment="Center"
+                                                        Visibility="{Binding SourceFiltered, Converter={StaticResource Vis}}" ToolTip="Back to every source, merged into one row per file" />
+                                                <Popup x:Name="SourcesPopup" IsOpen="{Binding IsChecked, ElementName=SourcesToggle, Mode=TwoWay}" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                                                       PlacementTarget="{Binding ElementName=SourcesToggle}" Placement="Bottom">
+                                                    <Border Style="{StaticResource PopupCard}" Width="720">
+                                                        <StackPanel>
+                                                            <DockPanel Margin="0,0,0,8">
+                                                                <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Command="{Binding ClearSourcesCommand}" Content="All sources" FontSize="12.5" />
+                                                                <TextBlock Text="SOURCES" Style="{StaticResource Caps}" VerticalAlignment="Center" />
+                                                            </DockPanel>
+                                                            <ItemsControl ItemsSource="{Binding SourcePicks}">
+                                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <DockPanel Margin="0,2,18,2">
+                                                                            <CheckBox DockPanel.Dock="Left" Style="{StaticResource PickBox}" IsChecked="{Binding In}" ToolTip="List its records" />
+                                                                            <CheckBox DockPanel.Dock="Right" Style="{StaticResource LeaveOut}" IsChecked="{Binding Out}" Content="Not in" ToolTip="Leave out every file this source has" />
+                                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Count, StringFormat=N0}" Style="{StaticResource Sub}" FontSize="12" VerticalAlignment="Center" Margin="8,0,12,0" />
+                                                                            <Button Style="{StaticResource PickName}" Content="{Binding Label}" Command="{Binding DataContext.OnlySourceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}" ToolTip="List only this source" />
+                                                                        </DockPanel>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <TextBlock Text="{Binding NotScannedText}" Style="{StaticResource Sub}" FontSize="12" Foreground="{StaticResource TextFaint}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                                                       Visibility="{Binding ScanChosen, Converter={StaticResource Vis}}" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Popup>
                                                 <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding FlaggedOnly}" Margin="0,0,8,8" VerticalAlignment="Center"
-                                                          ToolTip="Only files with a finding">
+                                                          ToolTip="Only files with a flagged finding. Listed and background ones show as a dot in the first column: sort by it.">
                                                     <TextBlock><Run Text="Flagged" /> <Run Text="{Binding FlaggedFiles, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                                 </CheckBox>
                                                 <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding UnsignedOnly}" Margin="0,0,8,8" VerticalAlignment="Center"
@@ -1054,8 +1165,15 @@
                                                     <TextBlock><Run Text="Ran or loaded" /> <Run Text="{Binding RanFiles, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                                 </CheckBox>
 
-                                                <Border Width="1" Height="20" Background="{StaticResource LineStrong}" Margin="6,0,14,8" VerticalAlignment="Center" />
-                                                <ToggleButton x:Name="FilesHiddenToggle" Style="{StaticResource HiddenToggle}" Margin="0,0,0,8" VerticalAlignment="Center"
+                                                <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding SourceMarkedOnly}" Margin="0,0,8,8" VerticalAlignment="Center" ToolTip="Prefetch: programs that opened code under another kind of name. BAM: entries that were deleted and read back" Visibility="{Binding ShowMarkedChip, Converter={StaticResource Vis}}">
+                                                    <TextBlock><Run Text="{Binding MarkedLabel, Mode=OneWay}" /> <Run Text="{Binding MarkedSources, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                </CheckBox>
+                                                <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding SourceEarlier}" Margin="0,0,8,8" VerticalAlignment="Center" ToolTip="Also list the records from before the period in the title bar" Visibility="{Binding ShowEarlierChip, Converter={StaticResource Vis}}">
+                                                    <TextBlock><Run Text="Include earlier" /> <Run Text="{Binding EarlierSources, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                </CheckBox>
+
+                                                <Border Width="1" Height="20" Background="{StaticResource LineStrong}" Margin="6,0,14,8" VerticalAlignment="Center" Visibility="{Binding ShowRecords, Converter={StaticResource Vis}, ConverterParameter=invert}" />
+                                                <ToggleButton x:Name="FilesHiddenToggle" Visibility="{Binding ShowRecords, Converter={StaticResource Vis}, ConverterParameter=invert}" Style="{StaticResource HiddenToggle}" Margin="0,0,0,8" VerticalAlignment="Center"
                                                               ToolTip="Rows kept out of the way on this tab. Nothing is dropped: each kind has a switch, and a search looks through all of them.">
                                                     <TextBlock><Run Text="{Binding HiddenFiles, Mode=OneWay, StringFormat=N0}" /> <Run Text="hidden" /></TextBlock>
                                                 </ToggleButton>
@@ -1079,6 +1197,13 @@
                                                             </CheckBox>
                                                             <TextBlock Style="{StaticResource Sub}" FontSize="12" Margin="44,3,0,0"
                                                                        Text="Exact copies of this build's programs and the runtime they unpack. Never counted as findings." />
+                                                            <StackPanel Margin="0,14,0,0" Visibility="{Binding ShowUndatedSwitch, Converter={StaticResource Vis}}">
+                                                                <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding ShowUndated}">
+                                                                    <TextBlock><Run Text="Files with no date" /> <Run Text="{Binding UndatedFiles, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                                </CheckBox>
+                                                                <TextBlock Style="{StaticResource Sub}" FontSize="12" Margin="44,3,0,0"
+                                                                           Text="No source gives these a time, so they are neither inside the period nor before it. One with a flagged or listed finding is in the list regardless." />
+                                                            </StackPanel>
                                                         </StackPanel>
                                                     </Border>
                                                 </Popup>
@@ -1086,7 +1211,145 @@
                                         </DockPanel>
                                     </Border>
 
-                                    <Grid Grid.Row="2">
+                                    <!-- The picked sources' own records, one line each. A picked row opens under itself. -->
+                                    <DataGrid Grid.Row="2" x:Name="SourceGrid" Visibility="{Binding ShowRecords, Converter={StaticResource Vis}}" ItemsSource="{Binding SourceView}" SelectedItem="{Binding SelectedSource}" RowHeight="28" ClipboardCopyMode="None"
+                                              RowDetailsVisibilityMode="VisibleWhenSelected" PreviewMouseLeftButtonDown="SourceGrid_Click" SelectionChanged="SourceGrid_SelectionChanged"
+                                              Tag="No records: the source holds none for this period, it was not read (administrator is needed), or none match the filters.">
+                                        <DataGrid.ContextMenu>
+                                            <ContextMenu>
+                                                    <MenuItem Header="Copy path" Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Copy file name" Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.SelectedItem.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Copy SHA-1" Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.SelectedItem.Sha1, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Copy every file it opened" Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.SelectedItem.FilesText, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                <Separator />
+                                                    <MenuItem Header="Show the file with every source" InputGestureText="Enter" Command="{Binding PlacementTarget.DataContext.ShowFileCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Open file location" InputGestureText="Ctrl+L" Command="{Binding PlacementTarget.DataContext.OpenLocationCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <Separator />
+                                                    <MenuItem Header="Copy every shown path" InputGestureText="Ctrl+Shift+C" Command="{Binding PlacementTarget.DataContext.CopyShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Save every shown path…" InputGestureText="Ctrl+Shift+S" Command="{Binding PlacementTarget.DataContext.SaveShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            </ContextMenu>
+                                        </DataGrid.ContextMenu>
+                                        <DataGrid.Columns>
+                                            <DataGridTemplateColumn Header="" Width="42" MinWidth="42" SortMemberPath="SeverityRank" CanUserResize="False">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <Ellipse Width="8" Height="8" Fill="{Binding DotTone, Converter={StaticResource Tone}}" Visibility="{Binding Dotted, Converter={StaticResource Vis}}" ToolTip="{Binding DotText}" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcTime" Header="Last run" Width="190" MinWidth="190" SortMemberPath="TimeKey">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><cv:TimeText Utc="{Binding Time}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcSource" Header="Source" Width="112" MinWidth="60" SortMemberPath="SourceText">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding SourceText}" Style="{StaticResource CellSub}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcName" Header="Name" Width="230" MinWidth="120" SortMemberPath="Name">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Name}" Style="{StaticResource CellText}" FontWeight="SemiBold" ToolTip="{Binding Path}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcFolder" Header="Folder" Width="*" MinWidth="160" SortMemberPath="Folder">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Folder}" Style="{StaticResource CellMono}" ToolTip="{Binding Path}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcDetail" Header="Record" Width="2*" MinWidth="60" SortMemberPath="Detail">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Detail}" Style="{StaticResource CellSub}" ToolTip="{Binding Detail}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcRuns" Header="Runs" Width="66" MinWidth="60" SortMemberPath="RunCount">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding RunCount}" Style="{StaticResource CellSub}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcFiles" Header="Files" Width="66" MinWidth="60" SortMemberPath="FileCount">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding FileCount}" Style="{StaticResource CellSub}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcUser" Header="User" Width="170" MinWidth="60" SortMemberPath="User">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding User}" Style="{StaticResource CellSub}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcEntry" Header="Entry" Width="86" MinWidth="60" SortMemberPath="EntryText">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding EntryText}" Style="{StaticResource CellSub}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcPublisher" Header="Publisher" Width="180" MinWidth="60" SortMemberPath="Publisher">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Publisher}" Style="{StaticResource CellSub}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcSha1" Header="SHA-1" Width="200" MinWidth="60" SortMemberPath="Sha1">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Sha1}" Style="{StaticResource CellMono}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcStatus" Header="Status" Width="92" MinWidth="80" SortMemberPath="Status">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Status, Converter={StaticResource StatusText}}" Style="{StaticResource CellSub}" Foreground="{Binding Status, Converter={StaticResource Tone}}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcSigned" Header="Signed" Width="116" MinWidth="80" SortMemberPath="Signature">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Signature, Converter={StaticResource StatusText}}" Style="{StaticResource CellSub}" ToolTip="{Binding Signer}" Foreground="{Binding Signature, Converter={StaticResource Tone}}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn x:Name="SrcRecord" Header="Prefetch file" Width="230" MinWidth="60" SortMemberPath="Record">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><TextBlock Text="{Binding Record}" Style="{StaticResource CellMono}" /></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                        </DataGrid.Columns>
+                                        <DataGrid.RowDetailsTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{StaticResource Surface2}" Padding="44,14,24,4">
+                                                  <StackPanel>
+                                                    <StackPanel Visibility="{Binding Path, Converter={StaticResource Vis}}" Margin="0,0,0,12">
+                                                        <TextBlock Text="PATH" Style="{StaticResource Caps}" Margin="0,0,0,5" />
+                                                        <TextBox Text="{Binding Path, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                                                 Foreground="{StaticResource Text}" />
+                                                    </StackPanel>
+                                                    <StackPanel Visibility="{Binding DisguisedText, Converter={StaticResource Vis}}" Margin="0,0,0,12">
+                                                        <TextBlock Text="PROGRAM CODE UNDER ANOTHER KIND OF NAME" Style="{StaticResource Caps}" Margin="0,0,0,5" />
+                                                        <TextBox Text="{Binding DisguisedText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                                                 Foreground="{StaticResource High}" />
+                                                    </StackPanel>
+                                                    <StackPanel Visibility="{Binding RunsText, Converter={StaticResource Vis}}" Margin="0,0,0,12">
+                                                        <TextBlock Text="RUNS KEPT" Style="{StaticResource Caps}" Margin="0,0,0,5" />
+                                                        <TextBox Text="{Binding RunsText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                                                 Foreground="{StaticResource TextSub}" />
+                                                    </StackPanel>
+                                                    <StackPanel Visibility="{Binding FactsText, Converter={StaticResource Vis}}" Margin="0,0,0,12">
+                                                        <TextBlock Text="RECORD" Style="{StaticResource Caps}" Margin="0,0,0,5" />
+                                                        <TextBox Text="{Binding FactsText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                                                 Foreground="{StaticResource TextSub}" />
+                                                    </StackPanel>
+                                                    <StackPanel Visibility="{Binding FilesText, Converter={StaticResource Vis}}" Margin="0,0,0,12">
+                                                        <TextBlock Text="FILES IT OPENED AS IT STARTED" Style="{StaticResource Caps}" Margin="0,0,0,5" />
+                                                        <TextBox Text="{Binding FilesText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                                                 Foreground="{StaticResource TextSub}" MaxHeight="240" VerticalScrollBarVisibility="Auto" />
+                                                    </StackPanel>
+                                                  </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </DataGrid.RowDetailsTemplate>
+                                    </DataGrid>
+
+                                    <Grid Grid.Row="2" Visibility="{Binding ShowRecords, Converter={StaticResource Vis}, ConverterParameter=invert}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="1" />
@@ -1110,7 +1373,7 @@
                                                               Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                               CommandParameter="{Binding PlacementTarget.SelectedItem.Sha256, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                     <Separator />
-                                                    <MenuItem Header="Open file location"
+                                                    <MenuItem Header="Open file location" InputGestureText="Ctrl+L"
                                                               Command="{Binding PlacementTarget.DataContext.OpenLocationCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                               CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                         <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE838;" FontSize="13" /></MenuItem.Icon>
@@ -1120,6 +1383,9 @@
                                                               CommandParameter="{Binding PlacementTarget.SelectedItem.Sha256, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                         <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE774;" FontSize="13" /></MenuItem.Icon>
                                                     </MenuItem>
+                                                    <Separator />
+                                                    <MenuItem Header="Copy every shown path" InputGestureText="Ctrl+Shift+C" Command="{Binding PlacementTarget.DataContext.CopyShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Save every shown path…" InputGestureText="Ctrl+Shift+S" Command="{Binding PlacementTarget.DataContext.SaveShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                 </ContextMenu>
                                             </DataGrid.ContextMenu>
                                             <DataGrid.Columns>
@@ -1127,7 +1393,7 @@
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
                                                             <Ellipse Width="9" Height="9" Fill="{Binding Severity, Converter={StaticResource Tone}}" HorizontalAlignment="Right"
-                                                                     Visibility="{Binding Severity, Converter={StaticResource Vis}}" ToolTip="{Binding Severity}" />
+                                                                     Visibility="{Binding Severity, Converter={StaticResource Vis}}" ToolTip="{Binding Severity, Converter={StaticResource LevelText}}" />
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
                                                 </DataGridTemplateColumn>
@@ -1156,7 +1422,7 @@
                                                 <DataGridTemplateColumn Header="Last run" Width="168" MinWidth="168" SortMemberPath="LastRunKey">
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
-                                                            <TextBlock Text="{Binding LastRun, Converter={StaticResource Time}}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
+                                                            <cv:TimeText Utc="{Binding LastRun}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
                                                 </DataGridTemplateColumn>
@@ -1165,8 +1431,20 @@
                                                         <DataTemplate>
                                                             <Border CornerRadius="{StaticResource RadiusS}" Padding="8,3" HorizontalAlignment="Left" ToolTip="{Binding StatusDetail}"
                                                                     Background="{Binding Status, Converter={StaticResource Tone}, ConverterParameter=soft}">
-                                                                <TextBlock Text="{Binding Status, Converter={StaticResource StatusText}}" FontSize="11.5" FontWeight="SemiBold"
-                                                                           Foreground="{Binding Status, Converter={StaticResource Tone}}" />
+                                                                <TextBlock Text="{Binding Status, Converter={StaticResource StatusText}}" Foreground="{Binding Status, Converter={StaticResource Tone}}">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="FontSize" Value="11.5" />
+                                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Status}" Value="Exists">
+                                                                                    <Setter Property="FontSize" Value="12" />
+                                                                                    <Setter Property="FontWeight" Value="Normal" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
                                                             </Border>
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
@@ -1193,7 +1471,7 @@
                                                 </StackPanel>
                                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Visibility="{Binding SelectedFile, Converter={StaticResource Vis}}">
                                                     <StackPanel Margin="20,18,20,20" DataContext="{Binding SelectedFile}">
-                                                        <TextBlock Text="{Binding Name}" Style="{StaticResource H2}" FontSize="18" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Name}" Style="{StaticResource PaneTitle}" />
                                                         <TextBox Text="{Binding Path, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}"
                                                                  FontSize="12" Foreground="{StaticResource TextSub}" Margin="0,8,0,0" />
                                                         <WrapPanel Margin="0,14,0,0">
@@ -1235,7 +1513,7 @@
                                                                 <RowDefinition Height="Auto" />
                                                             </Grid.RowDefinitions>
                                                             <TextBlock Text="Last run" Style="{StaticResource Sub}" Margin="0,0,0,8" />
-                                                            <TextBlock Grid.Column="1" Text="{Binding LastRun, Converter={StaticResource Time}}" FontFamily="{StaticResource MonoFont}" FontSize="12.5" />
+                                                            <cv:TimeText Grid.Column="1" Utc="{Binding LastRun}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                             <TextBlock Grid.Row="1" Text="Run count" Style="{StaticResource Sub}" Margin="0,0,0,8" />
                                                             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RunCount, TargetNullValue=—}" FontSize="13" />
                                                             <TextBlock Grid.Row="2" Text="Signature" Style="{StaticResource Sub}" Margin="0,0,0,8" />
@@ -1247,14 +1525,14 @@
                                                             <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SizeText}" FontSize="13" />
                                                             <TextBlock Grid.Row="4" Text="SHA-256" Style="{StaticResource Sub}" />
                                                             <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Sha256, Mode=OneWay, TargetNullValue=—}" Style="{StaticResource SelectableText}"
-                                                                     FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                                                                     FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                             <TextBlock Grid.Row="5" Text="Built as" Style="{StaticResource Sub}" Margin="0,8,0,0"
                                                                        Visibility="{Binding VersionText, Converter={StaticResource Vis}}" />
                                                             <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding VersionText}" FontSize="13" TextWrapping="Wrap" Margin="0,8,0,0"
                                                                        Visibility="{Binding VersionText, Converter={StaticResource Vis}}" />
                                                             <TextBlock Grid.Row="6" Text="NTFS dates" Style="{StaticResource Sub}" Margin="0,8,0,0"
                                                                        Visibility="{Binding NtfsText, Converter={StaticResource Vis}}" />
-                                                            <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding NtfsText}" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                                            <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding NtfsText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
                                                                        TextWrapping="Wrap" Margin="0,8,0,0" Visibility="{Binding NtfsText, Converter={StaticResource Vis}}" />
                                                             <TextBlock Grid.Row="7" Text="Downloaded" Style="{StaticResource Sub}" Margin="0,8,0,0"
                                                                        Visibility="{Binding Record.DownloadedFrom, Converter={StaticResource Vis}}" />
@@ -1287,7 +1565,7 @@
                                                                 <ItemsControl.ItemTemplate>
                                                                     <DataTemplate>
                                                                         <StackPanel Margin="0,0,0,10">
-                                                                            <TextBox Text="{Binding Path, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                                                                            <TextBox Text="{Binding Path, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                                             <TextBlock FontSize="11.5" Foreground="{StaticResource TextFaint}" Margin="0,2,0,0">
                                                                                 <Run Text="{Binding Status, Converter={StaticResource StatusText}, Mode=OneWay}" /><Run Text="  ·  last record " /><Run Text="{Binding LastActivity, Converter={StaticResource Time}, Mode=OneWay}" />
                                                                             </TextBlock>
@@ -1298,24 +1576,11 @@
                                                         </StackPanel>
 
                                                         <TextBlock Margin="0,20,0,10"><Run Text="EVIDENCE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextFaint}" />  <Run Text="{Binding SourceCount, Mode=OneWay}" FontSize="11" Foreground="{StaticResource TextFaint}" /><Run Text=" sources" FontSize="11" Foreground="{StaticResource TextFaint}" /></TextBlock>
-                                                        <ItemsControl ItemsSource="{Binding Evidence}">
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate>
-                                                                    <!-- One record: where it came from and what it says happened and when, then the record's own words under it at full width. -->
-                                                                    <StackPanel Margin="0,0,0,14">
-                                                                        <DockPanel>
-                                                                            <Border DockPanel.Dock="Left" CornerRadius="{StaticResource RadiusS}" Padding="8,2" Background="{StaticResource Surface3}" VerticalAlignment="Center">
-                                                                                <TextBlock Text="{Binding SourceText}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSub}" />
-                                                                            </Border>
-                                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Time, Converter={StaticResource Time}}" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
-                                                                                       Foreground="{StaticResource TextSub}" VerticalAlignment="Center" />
-                                                                            <TextBlock Text="{Binding KindText}" FontSize="12.5" FontWeight="SemiBold" Margin="9,0,8,0" VerticalAlignment="Center" />
-                                                                        </DockPanel>
-                                                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Sub}" FontSize="12" Margin="0,5,0,0" />
-                                                                    </StackPanel>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
+                                                        <ItemsControl ItemsSource="{Binding EvidenceNow}" ItemTemplate="{StaticResource EvidenceRecord}" />
+                                                                        <ToggleButton x:Name="EarlierToggle" Style="{StaticResource Fold}" Content="{Binding EarlierLabel}" Margin="0,0,0,12" IsChecked="{Binding ShowEarlier, Mode=TwoWay}"
+                                                                                      Visibility="{Binding HasEarlier, Converter={StaticResource Vis}}" />
+                                                                        <ItemsControl ItemsSource="{Binding EvidenceEarlier}" ItemTemplate="{StaticResource EvidenceRecord}"
+                                                                                      Visibility="{Binding IsChecked, ElementName=EarlierToggle, Converter={StaticResource Vis}}" />
                                                     </StackPanel>
                                                 </ScrollViewer>
                                             </Grid>
@@ -1349,7 +1614,7 @@
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton Style="{StaticResource Tab}" GroupName="findkind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Findings}"
                                                          ToolTip="Every finding of the scan">
-                                                <TextBlock><Run Text="All findings" /> <Run Text="{Binding FlaggedFindingCount, Mode=OneWay}" Foreground="{StaticResource TextFaint}" /></TextBlock>
+                                                <TextBlock><Run Text="All findings" /> <Run Text="{Binding LeadCount, Mode=OneWay}" Foreground="{StaticResource TextFaint}" /></TextBlock>
                                             </RadioButton>
                                             <RadioButton Style="{StaticResource Tab}" GroupName="findkind" IsChecked="{Binding Page, Converter={StaticResource Is}, ConverterParameter=Inconsistencies}"
                                                          ToolTip="Only where the sources disagree about when something happened: clock changes, runs recorded after a deletion, launches missing from Prefetch, files swapped after they ran">
@@ -1367,16 +1632,16 @@
                                                 <TextBox x:Name="FindingSearchBox" Style="{StaticResource SearchBox}" ToolTip="Every word must be in the row. !word leaves rows with it out. &quot;Quotes&quot; keep words together." Width="300" Tag="Search findings…  (Ctrl+F)"
                                                          Text="{Binding FindingSearch, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,14,8" />
                                                 <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding ShowHigh}" Margin="0,0,8,8" VerticalAlignment="Center"
-                                                          ToolTip="Something that cannot happen on an untouched PC">
-                                                    <TextBlock><Run Text="High" /> <Run Text="{Binding HighOnTab, Mode=OneWay, StringFormat=N0}" Foreground="{StaticResource High}" /></TextBlock>
+                                                          ToolTip="Shows tampering, or a run with no everyday reason, in this session or true of the PC now">
+                                                    <TextBlock><Run Text="Flagged" /> <Run Text="{Binding HighOnTab, Mode=OneWay, StringFormat=N0}" Foreground="{StaticResource High}" /></TextBlock>
                                                 </CheckBox>
                                                 <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding ShowMedium}" Margin="0,0,8,8" VerticalAlignment="Center"
-                                                          ToolTip="Worth a look: unusual, and often explained by something ordinary">
-                                                    <TextBlock><Run Text="Medium" /> <Run Text="{Binding MediumOnTab, Mode=OneWay, StringFormat=N0}" Foreground="{StaticResource Medium}" /></TextBlock>
+                                                          ToolTip="Has everyday reasons too, or is older than this session: a question to ask">
+                                                    <TextBlock><Run Text="Listed" /> <Run Text="{Binding MediumOnTab, Mode=OneWay, StringFormat=N0}" Foreground="{StaticResource Medium}" /></TextBlock>
                                                 </CheckBox>
                                                 <CheckBox Style="{StaticResource FilterChip}" IsChecked="{Binding ShowLow}" Margin="0,0,8,8" VerticalAlignment="Center"
-                                                          ToolTip="Context: true, and not suspicious by itself">
-                                                    <TextBlock><Run Text="Low" /> <Run Text="{Binding LowOnTab, Mode=OneWay, StringFormat=N0}" Foreground="{StaticResource Low}" /></TextBlock>
+                                                          ToolTip="Kept so that nothing is removed, and out of the way">
+                                                    <TextBlock><Run Text="Background" /> <Run Text="{Binding LowOnTab, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                                 </CheckBox>
 
                                                 <Border Width="1" Height="20" Background="{StaticResource LineStrong}" Margin="6,0,14,8" VerticalAlignment="Center" />
@@ -1420,15 +1685,18 @@
                                                               Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                               CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                     <Separator />
-                                                    <MenuItem Header="Show file record"
+                                                    <MenuItem Header="Show file record" InputGestureText="Enter"
                                                               Command="{Binding PlacementTarget.DataContext.ShowFileCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                               CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                         <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE8A5;" FontSize="13" /></MenuItem.Icon>
                                                     </MenuItem>
+                                                    <Separator />
+                                                    <MenuItem Header="Copy every shown path" InputGestureText="Ctrl+Shift+C" Command="{Binding PlacementTarget.DataContext.CopyShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="Save every shown path…" InputGestureText="Ctrl+Shift+S" Command="{Binding PlacementTarget.DataContext.SaveShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                 </ContextMenu>
                                             </DataGrid.ContextMenu>
                                             <DataGrid.Columns>
-                                                <DataGridTemplateColumn Header="Severity" Width="92" MinWidth="92" SortMemberPath="Severity">
+                                                <DataGridTemplateColumn Header="Level" Width="108" MinWidth="108" SortMemberPath="Severity">
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
                                                             <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SeverityPill}" VerticalAlignment="Center" />
@@ -1456,7 +1724,7 @@
                                                 <DataGridTemplateColumn Header="Time" Width="168" MinWidth="168" SortMemberPath="TimeUtc">
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
-                                                            <TextBlock Text="{Binding TimeUtc, Converter={StaticResource Time}}" Style="{StaticResource CellMono}" />
+                                                            <cv:TimeText Utc="{Binding TimeUtc}" Style="{StaticResource CellMono}" />
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
                                                 </DataGridTemplateColumn>
@@ -1472,7 +1740,7 @@
                                                 </StackPanel>
                                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Visibility="{Binding SelectedFinding, Converter={StaticResource Vis}}">
                                                     <StackPanel Margin="18" DataContext="{Binding SelectedFinding}">
-                                                        <TextBlock Text="{Binding Title}" Style="{StaticResource H2}" FontSize="16" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Title}" Style="{StaticResource PaneTitle}" />
                                                         <WrapPanel Margin="0,10,0,0">
                                                             <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SeverityPill}" Margin="0,0,6,6" />
                                                             <Border CornerRadius="{StaticResource RadiusS}" Padding="8,2" Margin="0,0,6,6" Background="{StaticResource NeutralSoft}">
@@ -1494,7 +1762,7 @@
 
                                                         <StackPanel Visibility="{Binding Path, Converter={StaticResource Vis}}">
                                                             <TextBlock Text="FILE" Style="{StaticResource Caps}" Margin="0,18,0,8" />
-                                                            <TextBox Text="{Binding Path, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                                                            <TextBox Text="{Binding Path, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                         </StackPanel>
 
                                                         <TextBlock Text="RECORD" Style="{StaticResource Caps}" Margin="0,18,0,8" />
@@ -1504,7 +1772,7 @@
                                                                 <ColumnDefinition Width="*" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="Time" Style="{StaticResource Sub}" />
-                                                            <TextBlock Grid.Column="1" Text="{Binding TimeUtc, Converter={StaticResource Time}}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
+                                                            <cv:TimeText Grid.Column="1" Utc="{Binding TimeUtc}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                         </Grid>
                                                     </StackPanel>
                                                 </ScrollViewer>
@@ -1558,6 +1826,24 @@
                                                           ToolTip="Only commands a rule flagged">
                                                     <TextBlock><Run Text="Flagged" /> <Run Text="{Binding FlaggedCommands, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
                                                 </CheckBox>
+                                                <Border Width="1" Height="20" Background="{StaticResource LineStrong}" Margin="14,0,14,8" VerticalAlignment="Center" />
+                                                <ToggleButton x:Name="CommandHiddenToggle" Style="{StaticResource HiddenToggle}" Margin="0,0,0,8" VerticalAlignment="Center"
+                                                              ToolTip="Commands kept out of the way on this tab. Nothing is dropped: there is a switch to show them, and a search looks through them.">
+                                                    <TextBlock><Run Text="{Binding HiddenCommands, Mode=OneWay, StringFormat=N0}" /> <Run Text="hidden" /></TextBlock>
+                                                </ToggleButton>
+                                                <Popup IsOpen="{Binding IsChecked, ElementName=CommandHiddenToggle, Mode=TwoWay}" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                                                       PlacementTarget="{Binding ElementName=CommandHiddenToggle}" Placement="Bottom">
+                                                    <Border Style="{StaticResource PopupCard}" Width="380">
+                                                        <StackPanel>
+                                                            <TextBlock Text="KEPT OUT OF THE WAY ON THIS TAB" Style="{StaticResource Caps}" Margin="0,0,0,12" />
+                                                            <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding ShowGeneratedCommands}">
+                                                                <TextBlock><Run Text="PowerShell's own module code" /> <Run Text="{Binding GeneratedCommands, Mode=OneWay, StringFormat=N0}" Style="{StaticResource ChipCount}" /></TextBlock>
+                                                            </CheckBox>
+                                                            <TextBlock Style="{StaticResource Sub}" FontSize="12" Margin="44,3,0,0" TextWrapping="Wrap"
+                                                                       Text="Code PowerShell generates for a built-in module the first time one of its commands is used. Nobody typed it. One that a rule flags is always in the list." />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Popup>
                                             </WrapPanel>
                                         </DockPanel>
                                     </Border>
@@ -1591,7 +1877,7 @@
                                             <DataGridTemplateColumn Header="Time" Width="168" MinWidth="168" SortMemberPath="Time">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding Time, Converter={StaticResource Time}}" Style="{StaticResource CellMono}" />
+                                                        <cv:TimeText Utc="{Binding Time}" Style="{StaticResource CellMono}" />
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
@@ -1600,7 +1886,7 @@
                                             <DataGridTemplateColumn Header="Command" Width="*" MinWidth="240" SortMemberPath="Command">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding Command}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
+                                                        <TextBlock Text="{Binding CommandCell}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
@@ -1625,7 +1911,7 @@
                                                 </StackPanel>
                                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Visibility="{Binding SelectedCommand, Converter={StaticResource Vis}}">
                                                     <StackPanel Margin="18" DataContext="{Binding SelectedCommand}">
-                                                        <TextBlock Text="{Binding Source}" Style="{StaticResource H2}" FontSize="15" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Source}" Style="{StaticResource PaneTitle}" />
                                                         <WrapPanel Margin="0,10,0,0">
                                                             <Border CornerRadius="{StaticResource RadiusS}" Padding="8,2" Margin="0,0,6,6" Background="{StaticResource NeutralSoft}">
                                                                 <TextBlock Text="{Binding Group}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSub}" />
@@ -1661,7 +1947,7 @@
                                                                 <RowDefinition Height="Auto" />
                                                             </Grid.RowDefinitions>
                                                             <TextBlock Text="Time" Style="{StaticResource Sub}" Margin="0,0,0,6" />
-                                                            <TextBlock Grid.Column="1" Text="{Binding Time, Converter={StaticResource Time}, TargetNullValue='Not recorded by this source'}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
+                                                            <cv:TimeText Grid.Column="1" Utc="{Binding Time}" Empty="Not recorded by this source" FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                             <TextBlock Grid.Row="1" Text="User" Style="{StaticResource Sub}" Margin="0,0,0,6" Visibility="{Binding User, Converter={StaticResource Vis}}" />
                                                             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding User}" FontSize="12.5" TextWrapping="Wrap" Visibility="{Binding User, Converter={StaticResource Vis}}" />
                                                             <TextBlock Grid.Row="2" Text="Where" Style="{StaticResource Sub}" />
@@ -1765,18 +2051,21 @@
                                                           Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                           CommandParameter="{Binding PlacementTarget.SelectedItem.Detail, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                 <Separator />
-                                                <MenuItem Header="Show file record"
+                                                <MenuItem Header="Show file record" InputGestureText="Enter"
                                                           Command="{Binding PlacementTarget.DataContext.ShowFileCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                           CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                     <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE8A5;" FontSize="13" /></MenuItem.Icon>
                                                 </MenuItem>
+                                                <Separator />
+                                                <MenuItem Header="Copy every shown path" InputGestureText="Ctrl+Shift+C" Command="{Binding PlacementTarget.DataContext.CopyShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                <MenuItem Header="Save every shown path…" InputGestureText="Ctrl+Shift+S" Command="{Binding PlacementTarget.DataContext.SaveShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                             </ContextMenu>
                                         </DataGrid.ContextMenu>
                                         <DataGrid.Columns>
                                             <DataGridTemplateColumn Header="Time" Width="168" MinWidth="168" SortMemberPath="Time">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding Time, Converter={StaticResource Time}}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
+                                                        <cv:TimeText Utc="{Binding Time}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
@@ -1835,7 +2124,7 @@
                                                 <DataGridTemplateColumn Header="Latest" Width="168" MinWidth="168" SortMemberPath="Latest">
                                                     <DataGridTemplateColumn.CellTemplate>
                                                         <DataTemplate>
-                                                            <TextBlock Text="{Binding Latest, Converter={StaticResource Time}}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
+                                                            <cv:TimeText Utc="{Binding Latest}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
                                                         </DataTemplate>
                                                     </DataGridTemplateColumn.CellTemplate>
                                                 </DataGridTemplateColumn>
@@ -1895,18 +2184,21 @@
                                                                   CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                             <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="13" /></MenuItem.Icon>
                                                         </MenuItem>
-                                                        <MenuItem Header="Show file record"
+                                                        <MenuItem Header="Show file record" InputGestureText="Enter"
                                                                   Command="{Binding PlacementTarget.DataContext.ShowFileCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                                   CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                             <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE8A5;" FontSize="13" /></MenuItem.Icon>
                                                         </MenuItem>
+                                                        <Separator />
+                                                        <MenuItem Header="Copy every shown path" InputGestureText="Ctrl+Shift+C" Command="{Binding PlacementTarget.DataContext.CopyShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                        <MenuItem Header="Save every shown path…" InputGestureText="Ctrl+Shift+S" Command="{Binding PlacementTarget.DataContext.SaveShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                     </ContextMenu>
                                                 </DataGrid.ContextMenu>
                                                 <DataGrid.Columns>
                                                     <DataGridTemplateColumn Header="Time" Width="168" MinWidth="168" SortMemberPath="Time">
                                                         <DataGridTemplateColumn.CellTemplate>
                                                             <DataTemplate>
-                                                                <TextBlock Text="{Binding Time, Converter={StaticResource Time}}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
+                                                                <cv:TimeText Utc="{Binding Time}" Style="{StaticResource CellMono}" Foreground="{StaticResource Text}" />
                                                             </DataTemplate>
                                                         </DataGridTemplateColumn.CellTemplate>
                                                     </DataGridTemplateColumn>
@@ -1974,11 +2266,14 @@
                                                           Command="{Binding PlacementTarget.DataContext.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                           CommandParameter="{Binding PlacementTarget.SelectedItem.Raw, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                 <Separator />
-                                                <MenuItem Header="Show file record"
+                                                <MenuItem Header="Show file record" InputGestureText="Enter"
                                                           Command="{Binding PlacementTarget.DataContext.ShowFileCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                           CommandParameter="{Binding PlacementTarget.SelectedItem.Path, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
                                                     <MenuItem.Icon><TextBlock Style="{StaticResource Icon}" Text="&#xE8A5;" FontSize="13" /></MenuItem.Icon>
                                                 </MenuItem>
+                                                <Separator />
+                                                <MenuItem Header="Copy every shown path" InputGestureText="Ctrl+Shift+C" Command="{Binding PlacementTarget.DataContext.CopyShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                <MenuItem Header="Save every shown path…" InputGestureText="Ctrl+Shift+S" Command="{Binding PlacementTarget.DataContext.SaveShownPathsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                             </ContextMenu>
                                         </DataGrid.ContextMenu>
                                         <DataGrid.Columns>
@@ -2037,11 +2332,14 @@
                                                             <ColumnDefinition Width="110" />
                                                             <ColumnDefinition Width="230" />
                                                             <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
-                                                        <Ellipse Width="8" Height="8" Fill="{Binding State, Converter={StaticResource Tone}}" VerticalAlignment="Top" Margin="0,5,0,0" HorizontalAlignment="Left" />
+                                                        <Ellipse Width="8" Height="8" Fill="{Binding Converter={StaticResource CheckTone}}" VerticalAlignment="Top" Margin="0,5,0,0" HorizontalAlignment="Left" />
                                                         <TextBlock Grid.Column="1" Text="{Binding Area}" Foreground="{StaticResource TextFaint}" FontSize="12.5" />
                                                         <TextBlock Grid.Column="2" Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
                                                         <TextBlock Grid.Column="3" Text="{Binding Detail}" Style="{StaticResource Sub}" />
+                                                        <TextBlock Grid.Column="4" Text="{Binding Converter={StaticResource CheckTone}, ConverterParameter=text}" Foreground="{StaticResource Medium}"
+                                                                   FontSize="12" Margin="16,0,0,0" VerticalAlignment="Top" />
                                                     </Grid>
                                                 </Border>
                                             </DataTemplate>
@@ -2128,7 +2426,7 @@
                                                                 <ColumnDefinition Width="*" />
                                                             </Grid.ColumnDefinitions>
                                                             <Ellipse Width="8" Height="8" Fill="{Binding Ok, Converter={StaticResource Tone}}" VerticalAlignment="Center" HorizontalAlignment="Left" />
-                                                            <TextBlock Grid.Column="1" Text="{Binding TimeUtc, Converter={StaticResource Time}}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
+                                                            <cv:TimeText Grid.Column="1" Utc="{Binding TimeUtc}" FontFamily="{StaticResource MonoFont}" FontSize="12" />
                                                             <TextBlock Grid.Column="2" Text="{Binding Service}" FontWeight="SemiBold" FontSize="12.5" />
                                                             <TextBlock Grid.Column="3" Text="{Binding Change}" Style="{StaticResource Sub}" />
                                                         </Grid>
@@ -2256,11 +2554,11 @@
                                     <StackPanel>
                                         <TextBlock Text="File status" Style="{StaticResource H2}" />
                                         <TextBlock Style="{StaticResource Sub}" Margin="0,10,0,0" LineHeight="20" Foreground="{StaticResource Text}" TextWrapping="Wrap">
-                                            <Run FontWeight="SemiBold" Foreground="{StaticResource Ok}" Text="Present" /> — the file is still at that path.<LineBreak />
+                                            <Run FontWeight="SemiBold" Foreground="{StaticResource TextSub}" Text="Present" /> — the file is still at that path.<LineBreak />
                                             <Run FontWeight="SemiBold" Foreground="{StaticResource High}" Text="Deleted" /> — the USN journal recorded its deletion (time shown).<LineBreak />
                                             <Run FontWeight="SemiBold" Foreground="{StaticResource High}" Text="Recycle Bin" /> — moved to the Recycle Bin (time shown).<LineBreak />
                                             <Run FontWeight="SemiBold" Foreground="{StaticResource High}" Text="Renamed" /> — renamed after it ran; the new name is in the details.<LineBreak />
-                                            <Run FontWeight="SemiBold" Foreground="{StaticResource Medium}" Text="Missing" /> — gone, but no deletion record survives (the journal wraps, so this alone proves nothing).<LineBreak />
+                                            <Run FontWeight="SemiBold" Foreground="{StaticResource High}" Text="Missing" /> — gone, but no deletion record survives (the journal wraps, so this alone proves nothing).<LineBreak />
                                             <Run FontWeight="SemiBold" Foreground="{StaticResource Medium}" Text="Drive absent" /> — it ran from a drive that is not plugged in now, e.g. a USB stick.<LineBreak />
                                             <LineBreak />
                                             <Run FontWeight="SemiBold" Text="Executed" /> = started as a process.  <Run FontWeight="SemiBold" Text="Loaded" /> = loaded by another program (DLLs, jars).  <Run FontWeight="SemiBold" Text="Seen" /> = only referenced in a cache, log or memory.
@@ -2272,11 +2570,11 @@
                             <!-- Severity -->
                             <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="What High, Medium and Low mean" Style="{StaticResource H2}" />
-                                    <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,12" Text="Findings are leads, not verdicts. Always open the evidence before deciding." />
+                                    <TextBlock Text="Flagged, Listed, Background" Style="{StaticResource H2}" />
+                                    <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,12" Text="A finding's level is decided by what it means for the session being checked, not by how unusual it is. The session begins at the last boot." />
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="90" />
+                                            <ColumnDefinition Width="112" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions>
@@ -2285,20 +2583,20 @@
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <Border CornerRadius="{StaticResource RadiusS}" Padding="8,2" Background="{StaticResource HighSoft}" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                            <TextBlock Text="High" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource High}" />
+                                            <TextBlock Text="Flagged" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource High}" />
                                         </Border>
                                         <TextBlock Grid.Column="1" Style="{StaticResource Sub}" Foreground="{StaticResource Text}" Margin="0,0,0,12" TextWrapping="Wrap"
-                                                   Text="Does not happen on an untouched PC, or evidence was clearly destroyed: a run recorded after the file was deleted, timestamps in the future, the clock set back by hand, faked file dates, the USN journal deleted, event logs cleared, Prefetch or a key service disabled, recently used Prefetch files deleted in a batch." />
+                                                   Text="A setting that stops records being kept, whenever it was set (Prefetch off, a log disabled, BAM locked). Something done to the records in this session (a log cleared, the journal deleted, BAM entries removed, a command that deletes records). A run with no everyday reason in this session (program code under another kind of name, a hidden data stream, a Windows component's name on another file)." />
                                         <Border Grid.Row="1" CornerRadius="{StaticResource RadiusS}" Padding="8,2" Background="{StaticResource MediumSoft}" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                            <TextBlock Text="Medium" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Medium}" />
+                                            <TextBlock Text="Listed" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Medium}" />
                                         </Border>
                                         <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Sub}" Foreground="{StaticResource Text}" Margin="0,0,0,12" TextWrapping="Wrap"
-                                                   Text="A strong lead with possible innocent explanations: a cheat or tool name, ran then deleted within an hour, contents replaced after the last run, a disguised or renamed program, anti-forensic commands, DPS / PcaSvc restarted after boot." />
-                                        <Border Grid.Row="2" CornerRadius="{StaticResource RadiusS}" Padding="8,2" Background="{StaticResource LowSoft}" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                            <TextBlock Text="Low" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Low}" />
+                                                   Text="The same things from before this session, up to 30 days back. And what has everyday reasons whatever its date: ran then deleted, a file replaced after its run, a renamed program, a Java agent, a removable drive, antivirus changes. A command with no time of its own is listed, never flagged." />
+                                        <Border Grid.Row="2" CornerRadius="{StaticResource RadiusS}" Padding="8,2" Background="{StaticResource NeutralSoft}" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                            <TextBlock Text="Background" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Neutral}" />
                                         </Border>
                                         <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Sub}" Foreground="{StaticResource Text}" TextWrapping="Wrap"
-                                                   Text="Context that is often normal: Windows housekeeping (Prefetch pruning, updates), app updates, deleted long after running, Defender detections, launch times that do not line up. Each one says why it is Low." />
+                                                   Text="Older than that, explained by the check itself (an update, Windows' own cleanup), or a lead from before this session. Nothing is removed: the Background chip on the Findings page shows them." />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -2361,6 +2659,8 @@
                                             <Run FontWeight="SemiBold" Text="Click a column" /> — sort by it; click again to reverse. Files start sorted by Last run.<LineBreak />
                                             <Run FontWeight="SemiBold" Text="Ctrl+F" /> — search the current page.  <Run FontWeight="SemiBold" Text="Esc" /> — clear the search.<LineBreak />
                                             <Run FontWeight="SemiBold" Text="Ctrl+C" /> — copy the selected row's path or command.<LineBreak />
+                                            <Run FontWeight="SemiBold" Text="Ctrl+Shift+C" /> — copy the path of every row the page shows, one to a line.  <Run FontWeight="SemiBold" Text="Ctrl+Shift+S" /> — save them as a list.<LineBreak />
+                                            <Run FontWeight="SemiBold" Text="Enter" /> — the selected row's file with every source.  <Run FontWeight="SemiBold" Text="Ctrl+L" /> — open its folder.<LineBreak />
                                             <Run FontWeight="SemiBold" Text="Right-click" /> — copy path / name / SHA-256, open the folder, look the hash up on VirusTotal.<LineBreak />
                                             <Run FontWeight="SemiBold" Text="CSV" /> — exports exactly what the current page shows.
                                         </TextBlock>

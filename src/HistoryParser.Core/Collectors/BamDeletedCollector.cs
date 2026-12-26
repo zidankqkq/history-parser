@@ -45,6 +45,13 @@ public sealed class BamDeletedCollector : ICollector
             });
         }
 
+        foreach (var e in found.Deleted)
+            ctx.SourceRecords.Add(new SourceRecord
+            {
+                Source = EvidenceSource.Bam, Path = ctx.Paths.Normalize(e.DevicePath), TimeUtc = e.TimeUtc, IsDeletedEntry = true,
+                User = e.Sid != null ? WinApi.SidToName(e.Sid) : "", Record = e.Service.ToUpperInvariant(),
+            });
+
         bool thisBoot = found.Deleted.Any(e => e.TimeUtc >= ctx.BootUtc);
         int n = found.Deleted.Count;
         ctx.Check("BAM", "Deleted BAM entries", n == 0 ? CheckState.Ok : thisBoot ? CheckState.Bad : CheckState.Warning,

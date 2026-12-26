@@ -21,6 +21,7 @@ public static class Display
         FindingCategory.Boot => "Boot & kernel",
         FindingCategory.Hardware => "Hardware",
         FindingCategory.Injection => "Injection",
+        FindingCategory.Other => "Older report",
         _ => c.ToString(),
     };
 
@@ -70,6 +71,10 @@ public static class Display
         EvidenceSource.JumpList => "Jump list",
         EvidenceSource.LoadedDriver => "Kernel",
         EvidenceSource.FileDialog => "File dialog",
+        EvidenceSource.JumpListTime => "Jump list time",
+        EvidenceSource.Radar => "RADAR",
+        EvidenceSource.Tracing => "Tracing key",
+        EvidenceSource.ScheduledTask => "Scheduled task",
         _ => s.ToString(),
     };
 

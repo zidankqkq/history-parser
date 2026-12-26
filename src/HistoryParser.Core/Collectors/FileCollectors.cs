@@ -53,38 +53,79 @@ public sealed class PcaCollector : ICollector
     }
 }
 
-/// <summary>%USERPROFILE%\.oracle_jre_usage: one file per Java runtime, touched whenever it is used.</summary>
+/// <summary>
+/// Oracle Java 8's usage stamps: one <c>&lt;hash&gt;.timestamp</c> file per Java runtime, holding the runtime's folder
+/// and the Unix time in milliseconds of its last start. Machine-wide in
+/// <c>%ProgramData%\Oracle\Java\.oracle_jre_usage</c> (where they were on the dev PC, 2026-12-17) and per user in
+/// <c>%USERPROFILE%\.oracle_jre_usage</c>. A stamp names no jar or program, and each start overwrites the time.
+/// </summary>
 public sealed class JavaUsageCollector : ICollector
 {
     public string Name => "Java usage (.oracle_jre_usage)";
 
     public int Collect(ScanContext ctx, CancellationToken ct)
     {
-        int items = 0;
+        var folders = new List<(string Dir, string Origin)>();
+        string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (programData.Length > 0)
+            folders.Add((Path.Combine(programData, @"Oracle\Java\.oracle_jre_usage"), "All users"));
         foreach (var profile in UserProfiles())
+            folders.Add((Path.Combine(profile, ".oracle_jre_usage"), Path.GetFileName(profile)));
+
+        int items = 0;
+        foreach (var (dir, origin) in folders)
         {
-            string dir = Path.Combine(profile, ".oracle_jre_usage");
             if (!Directory.Exists(dir)) continue;
-            foreach (var file in Directory.GetFiles(dir, "*.timestamp"))
+            string[] files;
+            try { files = Directory.GetFiles(dir, "*.timestamp"); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
+            foreach (var file in files)
             {
                 ct.ThrowIfCancellationRequested();
-                string[] lines;
-                try { lines = TextDecoding.Decode(SafeFile.ReadAllBytesShared(file, 1 << 16)).Split('\n'); }
-                catch (IOException) { continue; }
-                var javaHome = lines.FirstOrDefault()?.Trim() ?? "";
-                if (javaHome.Length == 0) continue;
-                var javaw = Path.Combine(javaHome, "bin", "javaw.exe");
+                string text;
+                DateTime written;
+                try
+                {
+                    text = TextDecoding.Decode(SafeFile.ReadAllBytesShared(file, 1 << 16));
+                    written = File.GetLastWriteTimeUtc(file);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
+                var stamp = ParseStamp(text);
+                if (stamp is null) continue;
+                var (javaHome, lastUsedUtc, rest) = stamp.Value;
                 ctx.Add(new Evidence
                 {
-                    Source = EvidenceSource.JavaUsage, Kind = EvidenceKind.Execution, Path = ctx.Paths.Normalize(javaw),
-                    TimeUtc = File.GetLastWriteTimeUtc(file), Origin = Path.GetFileName(profile),
-                    Detail = $"Java runtime {javaHome} last used (from {Path.GetFileName(file)}); " +
-                             $"recorded value: {string.Join(" ", lines.Skip(1).Select(l => l.Trim()).Where(l => l.Length > 0))}",
+                    Source = EvidenceSource.JavaUsage, Kind = EvidenceKind.Execution,
+                    Path = ctx.Paths.Normalize(Path.Combine(javaHome, "bin", "javaw.exe")),
+                    TimeUtc = lastUsedUtc ?? written, Origin = origin,
+                    Detail = $"Last start of the Java runtime {javaHome}" +
+                             (lastUsedUtc is null ? " (time from the stamp file's date; its value did not read as a time)" : "") +
+                             $". One time per runtime, overwritten at each start; names no jar. Stamp: {file}" +
+                             (rest.Length > 0 ? $"; recorded value: {rest}" : ""),
                 });
                 items++;
             }
         }
         return items;
+    }
+
+    /// <summary>
+    /// Reads a stamp's text: line 1 the runtime folder, line 2 Unix milliseconds. The time is null when line 2 is not a
+    /// plausible time (before 2000 or more than a day ahead of now); <c>Remainder</c> then keeps what was there.
+    /// </summary>
+    public static (string JavaHome, DateTime? LastUsedUtc, string Remainder)? ParseStamp(string text)
+    {
+        var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
+        if (lines.Length == 0) return null;
+        DateTime? time = null;
+        var rest = lines.Skip(1).ToList();
+        if (rest.Count > 0 && long.TryParse(rest[0], out long ms) && ms >= 946_684_800_000L &&
+            ms <= DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeMilliseconds())
+        {
+            time = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+            rest.RemoveAt(0);
+        }
+        return (lines[0], time, string.Join(" ", rest));
     }
 
     internal static IEnumerable<string> UserProfiles()

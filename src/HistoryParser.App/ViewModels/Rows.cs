@@ -40,6 +40,10 @@ public sealed class FileRow
         SourcesText = string.Join(" · ", r.Sources.Select(Labels.Source));
         SearchText = (r.Path + " " + SourcesText + " " + r.Sha256).ToLowerInvariant();
         Evidence = r.Evidence.Select(e => new EvidenceRow(e, false)).ToList();
+        // A screenshare is about the period chosen: what a file's records say inside it is read first, and the months
+        // of older records of the same file wait behind one line. A record with no time belongs to no period and stays.
+        EvidenceEarlier = PeriodStartUtc is { } since ? Evidence.Where(e => e.Time is { } t && t < since).ToList() : [];
+        EvidenceNow = EvidenceEarlier.Count == 0 ? Evidence : Evidence.Where(e => !(e.Time is { } t && t < PeriodStartUtc)).ToList();
         HowText = How(r);
         SearchText += " " + HowText.ToLowerInvariant();
 
@@ -109,7 +113,7 @@ public sealed class FileRow
     public string? NtfsText => Record.Ntfs is { } n
         ? $"Created  {Local(n.SiCreated)}  (name record {Local(n.FnCreated)})\nModified {Local(n.SiModified)}  (name record {Local(n.FnModified)})"
         : null;
-    static string Local(DateTime? t) => t is { } v ? v.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "—";
+    static string Local(DateTime? t) => t is { } ? Core.Util.When.L(t) : "—";
     public Severity? Severity { get; }
     /// <summary>Sort key: High=3 … none=0.</summary>
     public int SeverityRank { get; }
@@ -122,6 +126,8 @@ public sealed class FileRow
     public bool IsRoutine => Record.Routine != null || Record.IsWindowsFile;
     /// <summary>Kept out of the way by default: routine, and nothing worth a look was found on it. A lead always stays in view.</summary>
     public bool Folded => IsRoutine && (Severity ?? Core.Models.Severity.Info) < Core.Models.Severity.Medium;
+    /// <summary>No source gives this file a time, and nothing flagged or listed was found on it. With a period chosen, such a file is neither inside it nor outside it: it gets a switch of its own instead of a place in the list.</summary>
+    public bool IsUndated => Record.LastActivityUtc == null && (Severity ?? Core.Models.Severity.Info) < Core.Models.Severity.Medium;
     public bool IsThisTool => Record.IsThisTool;
     /// <summary>A program or library with no signature, or one that does not verify (changed since signing, or not trusted).</summary>
     public bool IsUnsigned => Record.Signature is SignatureStatus.Unsigned or SignatureStatus.Invalid or SignatureStatus.Untrusted;
@@ -146,6 +152,14 @@ public sealed class FileRow
         or FileStatus.Missing or FileStatus.DriveNotConnected;
     public IReadOnlyList<Finding> Findings => Record.Findings;
     public IReadOnlyList<EvidenceRow> Evidence { get; }
+    /// <summary>Where the period on screen begins; null when everything is shown. Set before the rows of a result are built.</summary>
+    public static DateTime? PeriodStartUtc { get; set; }
+    public IReadOnlyList<EvidenceRow> EvidenceNow { get; }
+    public IReadOnlyList<EvidenceRow> EvidenceEarlier { get; }
+    public bool HasEarlier => EvidenceEarlier.Count > 0;
+    /// <summary>The earlier records are opened for this file. Kept with the file, so opening them for one does not open them for the next.</summary>
+    public bool ShowEarlier { get; set; }
+    public string EarlierLabel => EvidenceEarlier.Count == 1 ? "1 record from before this period" : $"{EvidenceEarlier.Count:N0} records from before this period";
     public string SearchText { get; }
 }
 
@@ -213,6 +227,8 @@ public sealed class CommandRow
     public string Group => Item.Group;
     public string Source => Item.Source;
     public string Command => Item.Command;
+    /// <summary>What the list shows of it: the row has room for two lines, and a whole script is tens of thousands of characters.</summary>
+    public string CommandCell => Item.Command.Length > 600 ? Item.Command[..600] : Item.Command;
     public string User => Item.User;
     public DateTime? Time => Item.TimeUtc;
     public string Detail => Item.Detail;

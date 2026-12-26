@@ -43,18 +43,25 @@ public sealed class MainViewModel : ObservableObject
     public MainViewModel()
     {
         IsElevated = WinApi.IsElevated();
+        LoadStartFacts();
         Tamper.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(Tamper.ArgumentsText)) OnPropertyChanged(nameof(RulesEdited));
             if (e.PropertyName is not (nameof(Tamper.Page) or "" or null)) return;
             OnPropertyChanged(nameof(NavPage));
         };
         _filterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
         _filterTimer.Tick += (_, _) => { _filterTimer.Stop(); RefreshFilters(); };
 
-        StartScanCommand = new RelayCommand(StartScan, () => State != AppState.Scanning);
+        ScanGroups = ScanCatalog.Items.GroupBy(i => i.Group).Select(g => new ScanPickGroup(g.Key, g.Select(i => new ScanPick(i, PicksChanged)).ToList())).ToList();
+        PickAllCommand = new RelayCommand(() => PickScan(null));
+        PickNoneCommand = new RelayCommand(() => PickScan([]));
+        OnlySourceCommand = new RelayCommand(p => { if (p is SourcePick pick) PickSources([pick.Source]); });
+        ClearSourcesCommand = new RelayCommand(() => PickSources([]));
+        StartScanCommand = new RelayCommand(StartScan, () => State != AppState.Scanning && PickedCount > 0);
         // Sidebar button: before a scan it starts one; after a scan it returns to the rules screen
         // so a rescan can use different rules.
-        PrimaryActionCommand = new RelayCommand(() => { if (HasResults) NewScan(); else StartScan(); }, () => State != AppState.Scanning);
+        PrimaryActionCommand = new RelayCommand(() => { if (HasResults) NewScan(); else StartScan(); }, () => State != AppState.Scanning && (HasResults || PickedCount > 0));
         BackToResultsCommand = new RelayCommand(() => { Page = "Overview"; State = AppState.Results; }, () => State == AppState.Ready && Result != null);
         CancelScanCommand = new RelayCommand(() => _cts?.Cancel(), () => State == AppState.Scanning);
         ExportHtmlCommand = new RelayCommand(() => Export("html"), () => Result != null);
@@ -67,6 +74,8 @@ public sealed class MainViewModel : ObservableObject
         SetPeriodCommand = new RelayCommand(p => SetPeriod(p as string), _ => State == AppState.Results);
         PickGameCommand = new RelayCommand(p => PickGame(p as string), _ => State == AppState.Results);
         CopyCommand = new RelayCommand(p => Copy(p as string), p => !string.IsNullOrEmpty(p as string));
+        CopyShownPathsCommand = new RelayCommand(() => Copy(PathList.Text(ShownPaths())), () => Result != null);
+        SaveShownPathsCommand = new RelayCommand(SaveShownPaths, () => Result != null);
         OpenLocationCommand = new RelayCommand(p => OpenLocation(p as string), p => p is string s && s.Length > 2 && s[1] == ':');
         VirusTotalCommand = new RelayCommand(p => LookUp(p as string), p => !string.IsNullOrEmpty(p as string));
         LoadRulesCommand = new RelayCommand(LoadRules);
@@ -92,6 +101,7 @@ public sealed class MainViewModel : ObservableObject
         {
             if (!Set(ref _state, value)) return;
             OnPropertyChanged(nameof(IsReady));
+            if (IsReady) LoadStartFacts();
             OnPropertyChanged(nameof(IsScanning));
             OnPropertyChanged(nameof(HasResults));
             CommandManager.InvalidateRequerySuggested();
@@ -144,15 +154,213 @@ public sealed class MainViewModel : ObservableObject
             {
                 // The five file pages share one view whose filter depends on the page.
                 SelectedFile = null;
+                SelectedSource = null;
                 _stale.Add("Files");
+                _stale.Add("Sources");
             }
             RefreshCurrent();
         }
     }
     public bool IsFilePage => FilePages.ContainsKey(Page);
 
-    /// <summary>One sidebar entry for the five file pages; the kind of file is picked with chips on the page.</summary>
-    public bool FilesNav { get => IsFilePage; set { if (value && !IsFilePage) Page = "Programs"; } }
+    /// <summary>One sidebar entry for the file pages; the kind of file is picked with tabs on the page.</summary>
+    public bool FilesNav { get => IsFilePage; set { if (value && !FilesNav) Page = "Programs"; } }
+
+    // ---- what to scan ---------------------------------------------------------------------------
+    // Chosen before a scan. What is left out is not read, and the results say so on every page: an empty list must never be
+    // taken for a clean one.
+
+    public IReadOnlyList<ScanPickGroup> ScanGroups { get; }
+    IEnumerable<ScanPick> Picks => ScanGroups.SelectMany(g => g.Items);
+    bool _settingPicks;
+    void PicksChanged()
+    {
+        if (_settingPicks) return;
+        foreach (var group in ScanGroups) group.Refresh();
+        OnPropertyChanged(nameof(ScanPickText));
+        OnPropertyChanged(nameof(ScanPickDetail));
+        CommandManager.InvalidateRequerySuggested();
+    }
+    /// <param name="labels">What to scan, by the list's names; null = everything.</param>
+    public void PickScan(IReadOnlyCollection<string>? labels)
+    {
+        _settingPicks = true;
+        foreach (var pick in Picks) pick.On = labels == null || labels.Contains(pick.Label);
+        _settingPicks = false;
+        PicksChanged();
+    }
+    public RelayCommand PickAllCommand { get; }
+    public RelayCommand PickNoneCommand { get; }
+    int PickedCount => Picks.Count(p => p.On);
+    public string ScanPickText => PickedCount == Picks.Count() ? "Everything" : PickedCount == 0 ? "Nothing chosen" : $"{PickedCount} of {Picks.Count()}";
+    public string ScanPickDetail
+    {
+        get
+        {
+            List<string> on = Picks.Where(p => p.On).Select(p => p.Label).ToList(), off = Picks.Where(p => !p.On).Select(p => p.Label).ToList();
+            return off.Count == 0 ? "" : on.Count == 0 ? "Choose at least one thing to scan." : on.Count <= off.Count ? string.Join(", ", on) : "Without " + string.Join(", ", off);
+        }
+    }
+
+    /// <summary>For the bar on every page: what this scan was told to leave out.</summary>
+    public bool ScanChosen => Result is { NotScanned.Count: > 0 };
+    public string NotScannedText => Result is not { NotScanned.Count: > 0 } r ? "" :
+        r.NotScanned.Count * 2 > ScanCatalog.Items.Count
+            ? $"Only scanned: {string.Join(", ", ScanCatalog.Items.Select(i => i.Label).Except(r.NotScanned))}. Everything else was left out."
+            : $"Left out of this scan: {string.Join(", ", r.NotScanned)}.";
+
+    // ---- which sources --------------------------------------------------------------------------
+    // One filter for the page. With no source picked, the list is every source merged into one row per file. With one or more
+    // picked, it is their own records, one line each. A source can also be the other way round: files it has are left out,
+    // which is how "ran by Prefetch, unknown to BAM" is asked for.
+
+    public IReadOnlyList<SourcePick> SourcePicks { get; private set; } = [];
+    readonly HashSet<EvidenceSource> _in = [], _out = [];
+    /// <summary>Files each source has, by path: what leaving a source out goes by.</summary>
+    readonly Dictionary<EvidenceSource, HashSet<string>> _pathsOf = [];
+    /// <summary>The picked sources' own records are listed, not the merged files.</summary>
+    public bool ShowRecords => _in.Count > 0;
+    public bool SourceFiltered => _in.Count + _out.Count > 0;
+    /// <summary>The one source whose records are listed; null when it is several or none.</summary>
+    public EvidenceSource? OnlySource => _in.Count == 1 ? _in.First() : null;
+    public string SourceFilterText
+    {
+        get
+        {
+            static string Names(IEnumerable<SourcePick> picks, string many) => picks.ToList() is var l && l.Count > 3 ? $"{l.Count} {many}" : string.Join(", ", l.Select(p => p.Label));
+            string listed = _in.Count == 0 ? "All sources" : Names(SourcePicks.Where(p => p.In), "sources");
+            return _out.Count == 0 ? listed : $"{listed}, not in {Names(SourcePicks.Where(p => p.Out), "others")}";
+        }
+    }
+    public RelayCommand OnlySourceCommand { get; }
+    public RelayCommand ClearSourcesCommand { get; }
+
+    static EvidenceSource Family(EvidenceSource s) => s == EvidenceSource.Dam ? EvidenceSource.Bam : s;
+
+    /// <summary>Lists these sources' records, without the files the others have. Both empty = the merged list.</summary>
+    public void PickSources(IReadOnlyCollection<EvidenceSource> listed, IReadOnlyCollection<EvidenceSource>? left = null)
+    {
+        foreach (var p in SourcePicks) p.Put(listed.Contains(p.Source), left?.Contains(p.Source) == true);
+        SourcesChanged();
+    }
+
+    void SourcesChanged()
+    {
+        _in.Clear();
+        _out.Clear();
+        foreach (var p in SourcePicks)
+        {
+            if (p.In) _in.Add(p.Source);
+            if (p.Out) _out.Add(p.Source);
+        }
+        SelectedSource = null;
+        SelectedFile = null;
+        foreach (var name in new[] { nameof(ShowRecords), nameof(SourceFiltered), nameof(OnlySource), nameof(SourceFilterText), nameof(MarkedLabel), nameof(FirstTabLabel), nameof(ShowGoneToggle), nameof(ShowRanToggle) })
+            OnPropertyChanged(name);
+        RefreshFilters();
+    }
+
+    List<SourceRow> _sourceRows = [];
+    public ListCollectionView SourceView { get; private set; } = new(new List<SourceRow>());
+    SourceRow? _selectedSource;
+    public SourceRow? SelectedSource { get => _selectedSource; set => Set(ref _selectedSource, value); }
+    bool _sourceMarked, _sourceEarlier;
+    public bool SourceMarkedOnly { get => _sourceMarked; set { if (Set(ref _sourceMarked, value)) RefreshFilters(); } }
+    /// <summary>Also list the records from before the period in the title bar.</summary>
+    public bool SourceEarlier { get => _sourceEarlier; set { if (Set(ref _sourceEarlier, value)) RefreshFilters(); } }
+    public int MarkedSources { get; private set; }
+    public int EarlierSources { get; private set; }
+    public string MarkedLabel => OnlySource switch { EvidenceSource.Bam => "Deleted entries", EvidenceSource.Prefetch => "Disguised code", _ => "Marked" };
+    public string FirstTabLabel => ShowRecords ? "All records" : "All that ran";
+    public bool ShowMarkedChip => ShowRecords && (MarkedSources > 0 || SourceMarkedOnly);
+    public bool ShowEarlierChip => ShowRecords && (EarlierSources > 0 || SourceEarlier);
+    /// <summary>How many rows each tab has with the sources picked, by page name.</summary>
+    public IReadOnlyDictionary<string, int> TabCounts { get; private set; } = FilePages.Keys.ToDictionary(k => k, _ => 0);
+
+    bool IsEarlier(SourceRow r) => Result?.SinceUtc is { } since && r.Time is { } t && t < since;
+    bool LeftOut(string path) => _out.Count > 0 && Core.Util.PathNormalizer.Key(path) is var key && _out.Any(s => _pathsOf.TryGetValue(s, out var has) && has.Contains(key));
+    /// <summary>The records of the picked sources, before the tab, the search and the chips.</summary>
+    bool SourceListed(SourceRow r) => _in.Contains(Family(r.Item.Source)) && !LeftOut(r.Path);
+    bool SourceBase(SourceRow r) => SourceListed(r) && SourceTab(Page, r) && _fileQuery.MatchesLower(r.SearchText);
+    bool SourceFilter(SourceRow r) => SourceBase(r) && (SourceEarlier || !IsEarlier(r)) && (!FlaggedOnly || r.Severity == Severity.High) && (!UnsignedOnly || r.IsUnsigned) &&
+        (!GoneOnly || Page == "Deleted" || r.IsGone) && (!SourceMarkedOnly || r.Marked);
+
+    static bool SourceTab(string page, SourceRow r) => page switch
+    {
+        "Executables" => r.Type == Core.Models.FileType.Exe,
+        "Dlls" => r.Type == Core.Models.FileType.Dll && !r.IsDriver,
+        "Jars" => r.Type == Core.Models.FileType.Jar,
+        "Scripts" => r.Type == Core.Models.FileType.Script,
+        "Drivers" => r.IsDriver,
+        "Deleted" => r.IsGone,
+        _ => true,
+    };
+
+    void BuildSources()
+    {
+        var history = _full?.History ?? Result!;
+        // Prefetch, BAM and Amcache keep whole records; what every other source says is in the evidence.
+        var records = history.SourceRecords.Count > 0 ? history.SourceRecords : Core.Analysis.SourceLists.FromOldReport(history);
+        var files = new Dictionary<string, FileRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in history.Files) files.TryAdd(Core.Util.PathNormalizer.Key(f.Path), f);
+        FileRecord? Of(string path) => files.GetValueOrDefault(Core.Util.PathNormalizer.Key(path));
+        _sourceRows = records.Select(r => new SourceRow(r, Of(r.Path)))
+            .Concat(Core.Analysis.SourceLists.FromEvidence(history.Timeline).Select(r => new SourceRow(r, Of(r.Path)))).ToList();
+
+        _pathsOf.Clear();
+        foreach (var g in _sourceRows.GroupBy(r => Family(r.Item.Source)))
+            _pathsOf[g.Key] = g.Select(r => Core.Util.PathNormalizer.Key(r.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A program that opened a file is not that file: only what Prefetch says ran or was loaded counts as Prefetch having it.
+        if (_pathsOf.TryGetValue(EvidenceSource.Prefetch, out var prefetch))
+            foreach (var e in history.Timeline.Where(e => e.Source == EvidenceSource.Prefetch)) prefetch.Add(Core.Util.PathNormalizer.Key(e.Path));
+
+        int Count(EvidenceSource s) => _sourceRows.Count(r => Family(r.Item.Source) == s && !IsEarlier(r));
+        var had = SourcePicks.ToDictionary(p => p.Source, p => (p.In, p.Out));
+        SourcePicks = _pathsOf.Keys.OrderBy(s => SourceOrder.IndexOf(s) is var i and >= 0 ? i : 99).Select(s => new SourcePick(s, Count(s), _ => SourcesChanged())).ToList();
+        // A change of period keeps the filter; a source that is not in the new list drops out of it.
+        foreach (var p in SourcePicks) if (had.TryGetValue(p.Source, out var was)) p.Put(was.In, was.Out);
+        _in.RemoveWhere(s => !_pathsOf.ContainsKey(s));
+        _out.RemoveWhere(s => !_pathsOf.ContainsKey(s));
+
+        SelectedSource = null;
+        SourceView = new ListCollectionView(_sourceRows) { Filter = o => SourceFilter((SourceRow)o) };
+        _stale.Add("Sources");
+    }
+
+    static readonly List<EvidenceSource> SourceOrder =
+    [
+        EvidenceSource.Prefetch, EvidenceSource.Bam, EvidenceSource.Amcache, EvidenceSource.Pca, EvidenceSource.UserAssist, EvidenceSource.ShimCache, EvidenceSource.MuiCache,
+        EvidenceSource.CompatAssistant, EvidenceSource.FeatureUsage, EvidenceSource.JumpListTime, EvidenceSource.ScheduledTask, EvidenceSource.Radar, EvidenceSource.Tracing,
+        EvidenceSource.JavaUsage, EvidenceSource.CapabilityAccess, EvidenceSource.CrashReport, EvidenceSource.LoadedDriver,
+        EvidenceSource.UsnJournal, EvidenceSource.RecycleBin, EvidenceSource.RecentShortcut, EvidenceSource.JumpList, EvidenceSource.FileDialog, EvidenceSource.ShellHistory,
+        EvidenceSource.ProcessMemory, EvidenceSource.EventLog, EvidenceSource.Defender,
+    ];
+
+    void CountSources()
+    {
+        VisibleFiles = SourceView.Count;
+        int flagged = 0, unsigned = 0, gone = 0, marked = 0, earlier = 0;
+        var tabs = FilePages.Keys.ToDictionary(k => k, _ => 0);
+        foreach (var r in _sourceRows)
+        {
+            if (!SourceListed(r)) continue;
+            bool before = IsEarlier(r);
+            if (SourceEarlier || !before) foreach (var page in FilePages.Keys) if (SourceTab(page, r)) tabs[page]++;
+            if (!SourceTab(Page, r) || !_fileQuery.MatchesLower(r.SearchText)) continue;
+            if (before)
+            {
+                earlier++;
+                if (!SourceEarlier) continue;
+            }
+            if (r.Severity == Severity.High) flagged++;
+            if (r.IsUnsigned) unsigned++;
+            if (r.IsGone) gone++;
+            if (r.Marked) marked++;
+        }
+        TabCounts = tabs;
+        (FlaggedFiles, UnsignedFiles, GoneFiles, MarkedSources, EarlierSources) = (flagged, unsigned, gone, marked, earlier);
+        foreach (var name in new[] { nameof(TabCounts), nameof(MarkedSources), nameof(EarlierSources), nameof(ShowMarkedChip), nameof(ShowEarlierChip) }) OnPropertyChanged(name);
+    }
 
     /// <summary>Every finding, and the ones about dates that disagree: two tabs of one list, so one sidebar entry.</summary>
     public bool IsFindingPage => Page is "Findings" or "Inconsistencies";
@@ -174,10 +382,7 @@ public sealed class MainViewModel : ObservableObject
     public string? Error { get => _error; set => Set(ref _error, value); }
 
     // ---- scan options -------------------------------------------------------------------------
-    public bool ScanMemory { get; set; } = true;
     public bool InspectFiles { get; set; } = true;
-    /// <summary>Tampering half: read launch arguments from Minecraft and launcher logs.</summary>
-    public bool ReadGameLogs { get => Tamper.ReadGameLogs; set => Tamper.ReadGameLogs = value; }
     /// <summary>Start-screen option: write the HTML and JSON report as soon as the scan ends.</summary>
     public bool AutoSave { get; set; }
     public static string ReportFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Screenshare reports");
@@ -380,7 +585,7 @@ public sealed class MainViewModel : ObservableObject
                     : g.How == "Prefetch" ? "An earlier start, from Prefetch (it keeps the last eight runs of a program)." : "Running at the scan.",
                 held ? "Click to list everything since this start." : "Before the period that was scanned: scan a wider period to list from it.",
             }.Where(s => s.Length > 0));
-            return new GameRow(g.StartUtc.Ticks.ToString(), $"{g.StartUtc.ToLocalTime():d MMM  HH:mm}", title, detail, g.Pid != null,
+            return new GameRow(g.StartUtc.Ticks.ToString(), Core.Util.When.Minute(g.StartUtc, Result?.StartedUtc ?? DateTime.UtcNow), title, detail, g.Pid != null,
                 Result?.Window == TimeWindow.Game && _gameStart == g.StartUtc, held, tip);
         }).ToList();
     }
@@ -414,7 +619,7 @@ public sealed class MainViewModel : ObservableObject
             bool held = _fullSince == null || since >= _fullSince;
             bool rescan = LoadedFrom == null;
             rows.Add(new PeriodRow(window.ToString(), Capital(TimeWindows.Label(window)),
-                !known ? window == TimeWindow.Game ? "no game on record" : "not known" : since is { } s ? $"from {s.ToLocalTime():d MMM HH:mm}" : "",
+                !known ? window == TimeWindow.Game ? "no game on record" : "not known" : since is { } s ? $"from {Core.Util.When.Minute(s, _full.History.StartedUtc)}" : "",
                 Result.Window == window, held, known && (held || rescan),
                 !known ? "Its start is not known on this PC." :
                 held ? "Cut from the scan already made." :
@@ -496,6 +701,15 @@ public sealed class MainViewModel : ObservableObject
     KeywordLists _baseRules = KeywordLists.Default();
     Core.Bypass.ArgumentRules _baseArguments = Core.Bypass.ArgumentRules.Default();
     string? _rulesUsed;
+    /// <summary>A keywords.txt in the program's folder replaced the built-in rules when the program started.</summary>
+    bool _rulesFromFile;
+    string _rulesNotice = "";
+    /// <summary>
+    /// Said above every page when the scan on screen was made with other rules than the built-in ones. The program runs on
+    /// the PC being checked, so a rules file beside it is in the hands of the person being checked: it is used, and never
+    /// silently.
+    /// </summary>
+    public string RulesNotice => LoadedFrom == null && Result != null ? _rulesNotice : "";
 
     string _rulesSourceLabel = "Built-in defaults";
     public string RulesSourceLabel { get => _rulesSourceLabel; private set => Set(ref _rulesSourceLabel, value); }
@@ -513,6 +727,32 @@ public sealed class MainViewModel : ObservableObject
     TimeWindow SelectedWindow => Enum.TryParse<TimeWindow>(ScanWindow, out var w) ? w : TimeWindow.ThisBoot;
     public string BootText => HistoryParser.Core.Native.BootInfo.Describe();
 
+    // What a screenshare asks of the PC before anything is read: when it was started, when this user signed in, and
+    // whether the game is still open. Looked up off the window's thread each time the start page comes up.
+    string _signInFact = "", _gameFact = "";
+    bool _gameRunning;
+    public string SignInFact { get => _signInFact; private set => Set(ref _signInFact, value); }
+    public string GameFact { get => _gameFact; private set => Set(ref _gameFact, value); }
+    /// <summary>False colours the game fact: "since the game started" has nothing to start from.</summary>
+    public bool GameRunning { get => _gameRunning; private set => Set(ref _gameRunning, value); }
+
+    void LoadStartFacts() => Task.Run(() =>
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            SignInFact = HistoryParser.Core.Native.SessionTimes.SignInUtc() is { } signIn ? $"Signed in {Core.Util.When.Minute(signIn, now)}" : "";
+            var games = HistoryParser.Core.Native.SessionTimes.RunningGames();
+            GameRunning = games.Count > 0;
+            GameFact = games.Count == 0 ? "No game running"
+                : $"Game running since {Core.Util.When.Minute(games[0].StartUtc, now)}" + (games.Count > 1 ? $"  (+{games.Count - 1} more)" : "");
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException) { }
+    });
+
+    /// <summary>The rules choice as a switch: off is the built-in set, on opens the editor.</summary>
+    public bool CustomRules { get => IsCustomRules; set => RulesMode = value ? "Custom" : "Default"; }
+
     string _rulesMode = "Default";
     public string RulesMode
     {
@@ -522,10 +762,20 @@ public sealed class MainViewModel : ObservableObject
             if (!Set(ref _rulesMode, value)) return;
             Tamper.RulesMode = value; // one rules choice covers the program-argument rules too
             OnPropertyChanged(nameof(IsCustomRules));
+            OnPropertyChanged(nameof(CustomRules));
+            OnPropertyChanged(nameof(RulesEdited));
             RulesError = null;
         }
     }
     public bool IsCustomRules => RulesMode == "Custom";
+
+    /// <summary>
+    /// The scan would use rules other than the ones the program starts with. Opening the editor to read the rules is
+    /// not that: a scan is called custom only when a rule was added, removed or changed.
+    /// </summary>
+    public bool RulesEdited => IsCustomRules &&
+        !(Entries(CommandsText).Select(e => e.Text).SequenceEqual(_baseRules.Commands.Select(c => KeywordLists.CommandLine(c).Trim()), StringComparer.Ordinal) &&
+          Entries(Tamper.ArgumentsText).Select(e => e.Text).SequenceEqual(Entries(_baseArguments.ToText()).Select(e => e.Text), StringComparer.Ordinal));
 
     string _commandsText = "";
     public string CommandsText { get => _commandsText; set { if (Set(ref _commandsText, value)) RulesChanged(); } }
@@ -544,6 +794,7 @@ public sealed class MainViewModel : ObservableObject
     {
         RulesError = null;
         OnPropertyChanged(nameof(CommandRuleCount));
+        OnPropertyChanged(nameof(RulesEdited));
     }
 
     /// <summary>Loads keywords.txt next to the exe (if any) as the default rules and fills the editor.</summary>
@@ -558,7 +809,8 @@ public sealed class MainViewModel : ObservableObject
                 var baseRules = KeywordLists.Parse(keywords);
                 var baseArguments = arguments == null ? _baseArguments : Core.Bypass.ArgumentRules.Parse(arguments);
                 (_baseRules, _baseArguments) = (baseRules, baseArguments);
-                RulesSourceLabel = "keywords.txt next to the exe";
+                _rulesFromFile = true;
+                RulesSourceLabel = "keywords.txt next to the exe, in place of the built-in rules";
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
             {
@@ -667,8 +919,8 @@ public sealed class MainViewModel : ObservableObject
         $"{Result.Machine.ComputerName}  ·  {TimeWindows.Label(Result.Window)}  ·  scanned {Result.StartedUtc.ToLocalTime():HH:mm}";
 
     public string ScanLine => Result == null ? "" :
-        $"Scanned {Result.StartedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} in {(Result.FinishedUtc - Result.StartedUtc).TotalSeconds:0.0}s  ·  " +
-        $"booted {Result.Machine.BootTimeUtc.ToLocalTime():yyyy-MM-dd HH:mm}  ·  {Result.Machine.TimeZone}  ·  showing {TimeWindows.Label(Result.Window)}" +
+        $"Scanned {Core.Util.When.L(Result.StartedUtc)} in {(Result.FinishedUtc - Result.StartedUtc).TotalSeconds:0.0}s  ·  " +
+        $"booted {Core.Util.When.LMinute(Result.Machine.BootTimeUtc)}  ·  {Result.Machine.TimeZone}  ·  showing {TimeWindows.Label(Result.Window)}" +
         (LoadedFrom == null && _rulesUsed != null ? $"  ·  {_rulesUsed}" : "") +
         (Result.Machine.IsElevated ? "" : "  ·  NOT ELEVATED — results are incomplete");
     public int HighCount { get; private set; }
@@ -687,7 +939,10 @@ public sealed class MainViewModel : ObservableObject
     public int ProblemCheckCount { get; private set; }
     /// <summary>Integrity &amp; services page: sources with a problem plus evidence services that are off or were tampered with.</summary>
     public int IntegrityProblems => ProblemCheckCount + Tamper.ProblemServices;
-    public int FlaggedFindingCount => HighCount + MediumCount;
+    /// <summary>Findings at the Flagged level: the number in the sidebar and the title bar. Listed ones are questions to ask, and are not counted as flagged anywhere.</summary>
+    public int FlaggedFindingCount => HighCount;
+    /// <summary>Flagged and listed together: what the Findings page opens on.</summary>
+    public int LeadCount => HighCount + MediumCount;
     public IReadOnlyList<Finding> TopFindings { get; private set; } = [];
 
     // ---- overview -----------------------------------------------------------------------------
@@ -705,7 +960,7 @@ public sealed class MainViewModel : ObservableObject
         new("antivirus", "Antivirus", "Tamper:Antivirus", [FindingCategory.Defender]),
         new("wiping", "Evidence wiping", "Findings:Area:wiping", [FindingCategory.AntiForensics]),
         new("programs", "Programs and files", "Findings:Area:programs",
-            [FindingCategory.Deletion, FindingCategory.TimelineInconsistency, FindingCategory.Process, FindingCategory.Injection, FindingCategory.Driver, FindingCategory.Persistence]),
+            [FindingCategory.Deletion, FindingCategory.TimelineInconsistency, FindingCategory.Process, FindingCategory.Injection, FindingCategory.Driver, FindingCategory.Persistence, FindingCategory.Other]),
         new("arguments", "Arguments", "Tamper:Arguments", [FindingCategory.Arguments]),
         new("usb", "USB", "Tamper:Usb", [FindingCategory.Usb]),
     ];
@@ -716,7 +971,11 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>What a search of the findings looks through: the finding, its kind and its area.</summary>
     static string FindingText(Finding f) => $"{f.Title} {f.Detail} {f.Path} {Display.Category(f.Category)} area:{AreaKey(f.Category)}";
 
-    public sealed record AreaRow(string Name, CheckState State, string Text, int Count, string Target);
+    public sealed record AreaRow(string Name, CheckState State, string Text, int Count, string Target)
+    {
+        /// <summary>What the row's dot shows: its state, or the Listed level when the area has findings and none of them is flagged.</summary>
+        public object Dot { get; init; } = State;
+    }
     public sealed record MarkRow(string Time, string What, string Detail, CheckState State);
     public sealed record ActivityRow(string Label, int Count, string Unit, string Target);
 
@@ -724,31 +983,75 @@ public sealed class MainViewModel : ObservableObject
     public IReadOnlyList<MarkRow> SessionMarks { get; private set; } = [];
     public IReadOnlyList<ActivityRow> Activity { get; private set; } = [];
 
-    static List<AreaRow> BuildAreas(ScanResult result, IReadOnlyList<Finding> findings)
+    /// <summary>What each area is worked out from, as the list of things to scan names it.</summary>
+    static readonly Dictionary<string, string[]> AreaNeeds = new()
+    {
+        ["recording"] = ["Recording settings", "Services"], ["logs"] = ["Event logs"], ["clock"] = ["Event logs", "USN journal"], ["antivirus"] = ["Antivirus"],
+        ["wiping"] = ["Prefetch", "BAM", "USN journal", "Evidence files"], ["programs"] = ["Prefetch", "BAM", "Amcache", "PCA", "UserAssist", "ShimCache", "USN journal", "Running programs"],
+        ["arguments"] = ["Program arguments", ScanCatalog.GameLogs], ["usb"] = ["USB devices"],
+    };
+
+    /// <param name="sources">Every reader of the scan with whether it could read: the collectors, and the tampering checks when they ran.</param>
+    static List<AreaRow> BuildAreas(ScanResult result, IReadOnlyList<Finding> findings, IReadOnlyList<SourceStatus> sources)
     {
         var rows = new List<AreaRow>();
-        var unread = result.Sources.Where(s => !s.Success).Select(s => s.Name).ToList();
+        var unread = sources.Where(s => !s.Success).Select(s => s.Name).ToList();
         rows.Add(!result.Machine.IsElevated
             ? new AreaRow("Scan", CheckState.Bad, $"Not administrator · not read: {NotRead(result)}", unread.Count, "Integrity")
             : unread.Count > 0
                 ? new AreaRow("Scan", CheckState.Warning, $"Could not be read: {string.Join(", ", unread.Take(4))}{(unread.Count > 4 ? " …" : "")}", unread.Count, "Integrity")
-                : new AreaRow("Scan", CheckState.Ok, $"Administrator · all {result.Sources.Count} sources read", 0, "Integrity"));
+                : result.NotScanned.Count > 0
+                    ? new AreaRow("Scan", CheckState.Unknown, $"Administrator · {result.NotScanned.Count} left out by choice", 0, "Integrity")
+                    : new AreaRow("Scan", CheckState.Ok, $"Administrator · all {sources.Count} sources read", 0, "Integrity"));
+
+        // What an area is worked out from and could not be read, by the name the list of things to scan gives it. An area
+        // with one of these has not been checked, so its row never reads as clear.
+        var failed = unread.ToHashSet(StringComparer.Ordinal);
+        List<string> Unread(string key)
+        {
+            var labels = AreaNeeds[key].Where(label => !result.NotScanned.Contains(label) &&
+                ScanCatalog.Items.FirstOrDefault(i => i.Label == label) is { } item && item.Readers.Any(failed.Contains)).ToList();
+            // Closed to an ordinary user inside a source that otherwise reads: the log that holds clock changes and log clears.
+            if (!result.Machine.IsElevated && key is "logs" or "clock" && !result.NotScanned.Contains("Event logs") && !labels.Contains("Event logs"))
+                labels.Add("the Security log");
+            return labels;
+        }
 
         foreach (var area in AreaList)
         {
-            // Findings are strongest first, so the first of an area is the one to name.
-            var flagged = findings.Where(f => !f.ByThisTool && f.Severity >= Severity.Medium && area.Categories.Contains(f.Category)).ToList();
+            // Findings are strongest first, so the first of an area is the one to name. Flagged and listed are counted
+            // together, as the row opens both; only a flagged one makes the row red.
+            var leads = findings.Where(f => !f.ByThisTool && f.Severity >= Severity.Medium && area.Categories.Contains(f.Category)).ToList();
+            bool flagged = leads.Any(f => f.Severity == Severity.High);
             int low = findings.Count(f => !f.ByThisTool && f.Severity == Severity.Low && area.Categories.Contains(f.Category));
             // Checks that came back with a problem but raised no finding (a source that could not be asked, a setting off
             // its default) belong to the recording row, so a row of green never hides one. The administrator check is the
             // Scan row's.
             var notes = area.Key != "recording" ? [] :
                 result.Checks.Where(c => c.State is CheckState.Bad or CheckState.Warning && c.Name != "Running as administrator").ToList();
-            string clear = "Nothing flagged" + (low > 0 ? $" · {low} low" : "") + (notes.Count > 0 ? $" · {notes.Count} {(notes.Count == 1 ? "check" : "checks")} with a note" : "");
-            rows.Add(flagged.Count == 0
-                ? new AreaRow(area.Name, notes.Any(c => c.State == CheckState.Bad) ? CheckState.Warning : CheckState.Ok, clear, 0, area.Target)
-                : new AreaRow(area.Name, flagged[0].Severity == Severity.High ? CheckState.Bad : CheckState.Warning,
-                    flagged[0].Title + (flagged.Count > 1 ? $"  ·  and {flagged.Count - 1} more" : ""), flagged.Count, area.Target));
+            var missing = AreaNeeds[area.Key].Where(result.NotScanned.Contains).ToList();
+            var closed = Unread(area.Key);
+            string clear = "Nothing flagged" + (missing.Count + closed.Count > 0 ? " in what was read" : "") + (low > 0 ? $" · {low} background" : "") +
+                (notes.Count > 0 ? $" · {notes.Count} {(notes.Count == 1 ? "check" : "checks")} with a note" : "");
+            var gaps = new List<string>();
+            if (missing.Count > 0) gaps.Add($"not scanned: {string.Join(", ", missing)}");
+            if (closed.Count > 0) gaps.Add($"not read: {string.Join(", ", closed)}");
+            string tail = gaps.Count > 0 ? "  ·  " + string.Join("  ·  ", gaps) : "";
+            if (leads.Count > 0)
+            {
+                string text = (flagged ? "" : "Listed: ") + leads[0].Title + (leads.Count > 1 ? $"  ·  and {leads.Count - 1} more" : "") + tail;
+                rows.Add(flagged
+                    ? new AreaRow(area.Name, CheckState.Bad, text, leads.Count, area.Target)
+                    : new AreaRow(area.Name, CheckState.Unknown, text, leads.Count, area.Target) { Dot = Severity.Medium });
+            }
+            else if (gaps.Count > 0)
+            {
+                // Nothing of the area was read: the row says only that.
+                bool none = missing.Count + closed.Count(AreaNeeds[area.Key].Contains) == AreaNeeds[area.Key].Length;
+                string only = string.Join("  ·  ", gaps);
+                rows.Add(new AreaRow(area.Name, CheckState.Unknown, none ? char.ToUpperInvariant(only[0]) + only[1..] : clear + tail, 0, area.Target));
+            }
+            else rows.Add(new AreaRow(area.Name, notes.Any(c => c.State == CheckState.Bad) ? CheckState.Warning : CheckState.Ok, clear, 0, area.Target));
         }
         return rows;
     }
@@ -765,8 +1068,7 @@ public sealed class MainViewModel : ObservableObject
         string When(DateTime? utc)
         {
             if (utc is not { } t) return "—";
-            var local = t.ToLocalTime();
-            return (result.StartedUtc - t).TotalDays > 300 ? local.ToString("d MMM yyyy") : local.ToString("d MMM  HH:mm");
+            return Core.Util.When.Near(t, result.StartedUtc) ? Core.Util.When.Minute(t, result.StartedUtc) : Core.Util.When.Date(t, result.StartedUtc);
         }
         return marks.Select(m => new MarkRow(When(m.TimeUtc), m.What, m.Detail, m.State)).ToList();
     }
@@ -778,7 +1080,7 @@ public sealed class MainViewModel : ObservableObject
     /// </summary>
     public IReadOnlyList<IntegrityCheck> IntegrityChecks => Checks
         .Where(c => !(Tamper.HasResults && c.Area == "Services"))
-        .OrderBy(c => c.State switch { CheckState.Bad => 0, CheckState.Warning => 1, CheckState.Unknown => 2, _ => 3 }).ThenBy(c => c.Area).ToList();
+        .OrderBy(c => c.State switch { CheckState.Bad => c.Before(FileRow.PeriodStartUtc) ? 1 : 0, CheckState.Warning => 1, CheckState.Unknown => 2, _ => 3 }).ThenBy(c => c.Area).ToList();
     public IReadOnlyList<SourceStatus> Sources { get; private set; } = [];
     public IReadOnlyList<ClockChange> ClockChanges { get; private set; } = [];
     /// <summary>Stops, start-type changes and kills of the evidence services, newest first (Ok = nothing unusual).</summary>
@@ -834,10 +1136,20 @@ public sealed class MainViewModel : ObservableObject
     bool _showRepeats;
     /// <summary>Show every copy of a library on its own row, instead of one row with a count (see Core.Analysis.Repeats).</summary>
     public bool ShowRepeats { get => _showRepeats; set { if (Set(ref _showRepeats, value)) RefreshFilters(); } }
+    bool _showUndated;
+    /// <summary>
+    /// With a period chosen: also list the files no source gives a time. They cannot be placed inside the period or outside
+    /// it, so they are neither dropped nor mixed into the list; one with a flagged or listed finding is in view regardless.
+    /// </summary>
+    public bool ShowUndated { get => _showUndated; set { if (Set(ref _showUndated, value)) RefreshFilters(); } }
+    bool Undated(FileRow f) => Result?.SinceUtc != null && f.IsUndated;
     public int OwnTraceCount { get; private set; }
 
     // How many rows of the tab in view each chip would leave, and how many each kind of hidden row is.
-    int _flaggedFiles, _unsignedFiles, _goneFiles, _ranFiles, _routineCount, _ownFiles, _repeatFiles;
+    int _flaggedFiles, _unsignedFiles, _goneFiles, _ranFiles, _routineCount, _ownFiles, _repeatFiles, _undatedFiles;
+    public int UndatedFiles { get => _undatedFiles; private set => Set(ref _undatedFiles, value); }
+    /// <summary>The switch is only there when it would do something: a period is chosen and this tab has such files.</summary>
+    public bool ShowUndatedSwitch => UndatedFiles > 0 || ShowUndated && Result?.SinceUtc != null;
     public int FlaggedFiles { get => _flaggedFiles; private set => Set(ref _flaggedFiles, value); }
     public int UnsignedFiles { get => _unsignedFiles; private set => Set(ref _unsignedFiles, value); }
     public int GoneFiles { get => _goneFiles; private set => Set(ref _goneFiles, value); }
@@ -847,9 +1159,9 @@ public sealed class MainViewModel : ObservableObject
     public int OwnFiles { get => _ownFiles; private set => Set(ref _ownFiles, value); }
     public int RepeatFiles { get => _repeatFiles; private set => Set(ref _repeatFiles, value); }
     /// <summary>Rows of this tab that are out of view right now, of every kind.</summary>
-    public int HiddenFiles => (IncludeWindows ? 0 : RoutineCount) + (ShowOwnTraces ? 0 : OwnFiles) + (ShowRepeats ? 0 : RepeatFiles);
+    public int HiddenFiles => (IncludeWindows ? 0 : RoutineCount) + (ShowOwnTraces ? 0 : OwnFiles) + (ShowRepeats ? 0 : RepeatFiles) + (ShowUndated ? 0 : UndatedFiles);
     /// <summary>"Ran" says nothing on the tabs that only list what ran.</summary>
-    public bool ShowRanToggle => Page is not ("Programs" or "Deleted");
+    public bool ShowRanToggle => !ShowRecords && Page is not ("Programs" or "Deleted");
 
     // Findings filters: each severity on or off. High and Medium by default: Low findings are context, one click away.
     bool _showHigh = true, _showMedium = true, _showLow;
@@ -885,6 +1197,17 @@ public sealed class MainViewModel : ObservableObject
     int _flaggedCommands;
     /// <summary>Flagged commands on the tab in view, after the search.</summary>
     public int FlaggedCommands { get => _flaggedCommands; private set => Set(ref _flaggedCommands, value); }
+
+    bool _showGeneratedCommands;
+    /// <summary>
+    /// Off: code PowerShell wrote for itself (see CommandEntry.Generated) is kept out of the list. One that a rule
+    /// flagged is never kept out, and a search looks through them all.
+    /// </summary>
+    public bool ShowGeneratedCommands { get => _showGeneratedCommands; set { if (Set(ref _showGeneratedCommands, value)) RefreshFilters(); } }
+    int _generatedCommands;
+    public int GeneratedCommands { get => _generatedCommands; private set => Set(ref _generatedCommands, value); }
+    public int HiddenCommands => ShowGeneratedCommands ? 0 : GeneratedCommands;
+    static bool OutOfTheWay(CommandRow c) => c.Item.Generated && !c.IsSuspicious;
 
     // Timeline / memory filters
     string _timelineSearch = "";
@@ -965,6 +1288,8 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand ShowFileCommand { get; }
     public RelayCommand NavigateCommand { get; }
     public RelayCommand CopyCommand { get; }
+    public RelayCommand CopyShownPathsCommand { get; }
+    public RelayCommand SaveShownPathsCommand { get; }
     public RelayCommand OpenLocationCommand { get; }
     public RelayCommand VirusTotalCommand { get; }
     public RelayCommand LoadRulesCommand { get; }
@@ -995,7 +1320,13 @@ public sealed class MainViewModel : ObservableObject
             Page = "Overview";
             return;
         }
-        _rulesUsed = RulesMode == "Custom" ? "custom rules" : RulesSourceLabel.ToLowerInvariant();
+        bool edited = RulesEdited;
+        _rulesUsed = edited ? "custom rules" : RulesSourceLabel.ToLowerInvariant();
+        _rulesNotice = edited
+            ? $"This scan used custom rules ({rules.Commands.Count} command rules), not the built-in ones."
+            : _rulesFromFile
+                ? $"This scan used keywords.txt from this program's folder in place of the built-in rules ({rules.Commands.Count} command rules). Whoever can write to that folder decides what a command is flagged for."
+                : "";
         if ((RulesMode == "Custom" ? Tamper.CurrentArgumentRules() : _baseArguments) is not { } argumentRules)
         {
             State = AppState.Ready; // the mistake is shown under the program-argument rules
@@ -1010,11 +1341,10 @@ public sealed class MainViewModel : ObservableObject
         _cts = new CancellationTokenSource();
         var options = new ScanOptions
         {
-            ScanProcessMemory = ScanMemory,
+            Skip = ScanCatalog.Skip(Picks.Where(p => p.On).Select(p => p.Label)),
             InspectFiles = InspectFiles,
             Keywords = rules,
             Window = SelectedWindow,
-            ReadGameLogs = Tamper.ReadGameLogs,
         };
         var progress = new Progress<ScanProgress>(p =>
         {
@@ -1051,6 +1381,7 @@ public sealed class MainViewModel : ObservableObject
     public void Load(ScanResult result, string? fromFile)
     {
         Result = result;
+        Converters.TimeText.ScanUtc = result.StartedUtc;
         LoadedFrom = fromFile;
         AutoSaveStatus = null;
         BuildViews();
@@ -1069,6 +1400,7 @@ public sealed class MainViewModel : ObservableObject
         var findings = result.Findings.Concat(Combined?.Findings.Where(f => !seen.Contains((f.Title, f.Path, f.TimeUtc))) ?? [])
             .OrderByDescending(f => f.Severity).ThenByDescending(f => f.TimeUtc ?? DateTime.MinValue).ToList();
 
+        FileRow.PeriodStartUtc = result.SinceUtc;
         _files = result.Files.Select(f => new FileRow(f)).ToList();
         _filePaths = _files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // Copies of one library become one row with a count; the copies stay a switch (and a search) away.
@@ -1078,6 +1410,7 @@ public sealed class MainViewModel : ObservableObject
             if (rowOf.TryGetValue(group.Lead, out var lead))
                 lead.Fold(group.Copies.Select(p => rowOf.GetValueOrDefault(p)).OfType<FileRow>().ToList(), group.Why);
         FilesView = new ListCollectionView(_files) { Filter = o => FileFilter((FileRow)o) };
+        BuildSources();
 
 
         // The timeline folds what the file pages fold: every record of a routine file, and Windows' own data files in its
@@ -1116,7 +1449,7 @@ public sealed class MainViewModel : ObservableObject
         MediumCount = findings.Count(f => f.Severity == Severity.Medium);
         LowCount = findings.Count(f => f.Severity == Severity.Low);
         InconsistencyCount = findings.Count(f => InconsistencyCategories.Contains(f.Category) && !f.ByThisTool);
-        var visible = _files.Where(f => !f.Folded && !f.IsThisTool && !f.IsCopy).ToList();
+        var visible = _files.Where(f => !f.Folded && !f.IsThisTool && !f.IsCopy && !Undated(f)).ToList();
         OwnTraceCount = _files.Count(f => f.IsThisTool) + findings.Count(f => f.ByThisTool && f.Path == null);
         ProgramCount = visible.Count(f => PagePreset("Programs", f));
         ExeCount = visible.Count(f => PagePreset("Executables", f));
@@ -1125,10 +1458,11 @@ public sealed class MainViewModel : ObservableObject
         ScriptCount = visible.Count(f => PagePreset("Scripts", f));
         DriverCount = visible.Count(f => PagePreset("Drivers", f));
         DeletedCount = visible.Count(f => PagePreset("Deleted", f));
-        CommandCount = result.Commands.Count;
+        // What PowerShell wrote for itself is not counted as a command: the number beside the page is what a person or a program ran.
+        CommandCount = result.Commands.Count(c => !c.Generated || c.Suspicion != null);
         SuspiciousCommandCount = result.Commands.Count(c => c.Suspicion != null);
         TopFindings = findings.Where(f => !f.ByThisTool).Take(8).ToList();
-        Areas = BuildAreas(result, findings);
+        Areas = BuildAreas(result, findings, Combined?.Sources is { Count: > 0 } all ? all : result.Sources);
         SessionMarks = BuildMarks(result);
         Activity =
         [
@@ -1178,12 +1512,13 @@ public sealed class MainViewModel : ObservableObject
         // Routine files and copies are folded, never dropped: a search looks through them too.
         if (!IncludeWindows && f.Folded && !searching) return false;
         if (!ShowRepeats && f.IsCopy && !searching) return false;
+        if (!ShowUndated && Undated(f) && !searching) return false;
         if (!ShowOwnTraces && f.IsThisTool) return false;
-        return _fileQuery.MatchesLower(f.SearchText);
+        return !LeftOut(f.Path) && _fileQuery.MatchesLower(f.SearchText);
     }
 
     bool FileFilter(FileRow f) =>
-        FileBase(f) && (!FlaggedOnly || f.Severity != null) && (!UnsignedOnly || f.IsUnsigned) &&
+        FileBase(f) && (!FlaggedOnly || f.Severity == Severity.High) && (!UnsignedOnly || f.IsUnsigned) &&
         (!GoneOnly || Page == "Deleted" || f.IsGone) && (!RanOnly || f.Ran);
 
     bool TimelineFilter(EvidenceRow e)
@@ -1210,9 +1545,9 @@ public sealed class MainViewModel : ObservableObject
         return f.Severity switch { Severity.High => ShowHigh, Severity.Medium => ShowMedium, _ => ShowLow };
     }
 
-    bool CommandBase(CommandRow c) =>
-        (CommandGroup == "All" || c.Group == CommandGroup) &&
-        _commandQuery.MatchesLower(c.SearchText);
+    bool CommandTab(CommandRow c) => (CommandGroup == "All" || c.Group == CommandGroup) && _commandQuery.MatchesLower(c.SearchText);
+
+    bool CommandBase(CommandRow c) => CommandTab(c) && (ShowGeneratedCommands || !OutOfTheWay(c) || _commandQuery.Seeks);
 
     bool CommandFilter(CommandRow c) => CommandBase(c) && (!SuspiciousOnly || c.IsSuspicious);
 
@@ -1242,6 +1577,7 @@ public sealed class MainViewModel : ObservableObject
     ListCollectionView? ViewFor(string key) => key switch
     {
         "Files" => FilesView,
+        "Sources" => SourceView,
         "Timeline" => TimelineView,
         "Findings" => FindingsView,
         "Inconsistencies" => InconsistencyView,
@@ -1250,7 +1586,7 @@ public sealed class MainViewModel : ObservableObject
         _ => null,
     };
 
-    string ViewKey(string page) => FilePages.ContainsKey(page) ? "Files" : page;
+    string ViewKey(string page) => !FilePages.ContainsKey(page) ? page : ShowRecords ? "Sources" : "Files";
 
     /// <summary>Applies what is typed in a search box at once instead of a moment after the last key (the self-test drives searches through this).</summary>
     internal void ApplySearchNow()
@@ -1261,7 +1597,7 @@ public sealed class MainViewModel : ObservableObject
 
     void RefreshFilters()
     {
-        foreach (var key in new[] { "Files", "Timeline", "Findings", "Inconsistencies", "Memory", "Commands" }) _stale.Add(key);
+        foreach (var key in new[] { "Files", "Sources", "Timeline", "Findings", "Inconsistencies", "Memory", "Commands" }) _stale.Add(key);
         RefreshCurrent();
     }
 
@@ -1275,22 +1611,29 @@ public sealed class MainViewModel : ObservableObject
             if (key == "Files")
             {
                 VisibleFiles = view.Count;
-                int flagged = 0, unsigned = 0, gone = 0, ran = 0, routine = 0, own = 0, repeats = 0;
+                var tabs = FilePages.Keys.ToDictionary(k => k, _ => 0);
+                int flagged = 0, unsigned = 0, gone = 0, ran = 0, routine = 0, own = 0, repeats = 0, undated = 0;
                 foreach (var f in _files)
                 {
+                    if (_out.Count > 0 && LeftOut(f.Path)) continue;
+                    if (!f.Folded && !f.IsThisTool && !f.IsCopy && !Undated(f)) foreach (var tab in FilePages.Keys) if (PagePreset(tab, f)) tabs[tab]++;
                     if (!PagePreset(Page, f)) continue;
+                    // Each hidden row is counted under one kind, the first that hides it.
                     if (f.IsThisTool) own++;
                     else if (f.Folded) routine++;
                     else if (f.IsCopy) repeats++;
+                    else if (Undated(f)) undated++;
                     if (!FileBase(f)) continue;
-                    if (f.Severity != null) flagged++;
+                    if (f.Severity == Severity.High) flagged++;
                     if (f.IsUnsigned) unsigned++;
                     if (f.IsGone) gone++;
                     if (f.Ran) ran++;
                 }
-                (FlaggedFiles, UnsignedFiles, GoneFiles, RanFiles, RoutineCount, OwnFiles, RepeatFiles) = (flagged, unsigned, gone, ran, routine, own, repeats);
-                OnPropertyChanged(nameof(HiddenFiles));
+                (FlaggedFiles, UnsignedFiles, GoneFiles, RanFiles, RoutineCount, OwnFiles, RepeatFiles, UndatedFiles) = (flagged, unsigned, gone, ran, routine, own, repeats, undated);
+                TabCounts = tabs;
+                foreach (var name in new[] { nameof(HiddenFiles), nameof(TabCounts), nameof(ShowMarkedChip), nameof(ShowEarlierChip), nameof(ShowUndatedSwitch) }) OnPropertyChanged(name);
             }
+            else if (key == "Sources") CountSources();
             else if (key == "Timeline")
             {
                 VisibleTimeline = view.Count;
@@ -1304,6 +1647,8 @@ public sealed class MainViewModel : ObservableObject
             {
                 VisibleCommands = view.Count;
                 FlaggedCommands = view.SourceCollection.Cast<CommandRow>().Count(c => c.IsSuspicious && CommandBase(c));
+                GeneratedCommands = view.SourceCollection.Cast<CommandRow>().Count(c => OutOfTheWay(c) && CommandTab(c));
+                OnPropertyChanged(nameof(HiddenCommands));
             }
             else if (key is "Findings" or "Inconsistencies")
             {
@@ -1333,6 +1678,8 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
         var parts = target.Split(':');
+        // A number on the Overview counts merged files: opened that way, the list is those.
+        if (FilePages.ContainsKey(parts[0]) && SourceFiltered) PickSources([]);
         if (parts[0] is "Findings" or "Inconsistencies")
         {
             // "Findings:High" from an overview card; the findings page alone opens on High and Medium, the dates tab on everything.
@@ -1367,13 +1714,15 @@ public sealed class MainViewModel : ObservableObject
         if (string.IsNullOrEmpty(path)) return;
         var row = _files.FirstOrDefault(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase));
         if (row == null) return;
+        if (SourceFiltered) PickSources([]);
         _fileSearch = "";
         _fileQuery = SearchQuery.Empty;
         _flaggedOnly = _goneOnly = _ranOnly = _unsignedOnly = false;
         _includeWindows |= row.Folded;
         _showOwnTraces |= row.IsThisTool;
         _showRepeats |= row.IsCopy;
-        foreach (var p in new[] { nameof(FileSearch), nameof(FlaggedOnly), nameof(GoneOnly), nameof(RanOnly), nameof(UnsignedOnly), nameof(IncludeWindows), nameof(ShowOwnTraces), nameof(ShowRepeats) })
+        _showUndated |= Undated(row);
+        foreach (var p in new[] { nameof(FileSearch), nameof(FlaggedOnly), nameof(GoneOnly), nameof(RanOnly), nameof(UnsignedOnly), nameof(IncludeWindows), nameof(ShowOwnTraces), nameof(ShowRepeats), nameof(ShowUndated) })
             OnPropertyChanged(p);
         string page = row.Type switch
         {
@@ -1396,6 +1745,37 @@ public sealed class MainViewModel : ObservableObject
         if (string.IsNullOrEmpty(text)) return;
         try { Clipboard.SetText(text); }
         catch (System.Runtime.InteropServices.COMException) { /* clipboard busy; user can retry */ }
+    }
+
+    /// <summary>
+    /// The path of every row the current page shows, after its search, filters and time range and in the order it is
+    /// sorted: what the screensharer narrowed the list down to, ready to be handed to another tool.
+    /// </summary>
+    internal IEnumerable<string?> ShownPaths() => Page switch
+    {
+        "Timeline" => TimelineView.Cast<EvidenceRow>().Select(e => e.Path),
+        "Memory" => MemoryView.Cast<MemoryHit>().Select(m => m.Path),
+        "Findings" or "Inconsistencies" => ActiveFindings.Cast<Finding>().Select(f => f.Path),
+        _ when IsFilePage && ShowRecords => SourceView.Cast<SourceRow>().Select(r => r.Path),
+        _ when IsFilePage => FilesView.Cast<FileRow>().Select(f => f.Path),
+        _ => [],
+    };
+
+    void SaveShownPaths()
+    {
+        var paths = PathList.Of(ShownPaths());
+        if (paths.Count == 0)
+        {
+            MessageBox.Show("No row this page shows has a full path.", "History Parser", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dialog = new SaveFileDialog { FileName = "paths.txt", Filter = "List of paths (*.txt)|*.txt" };
+        if (dialog.ShowDialog() != true) return;
+        try { File.WriteAllLines(dialog.FileName, paths); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show($"Could not save the list: {e.Message}", "History Parser", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     static void OpenLocation(string? path)
@@ -1462,11 +1842,19 @@ public sealed class MainViewModel : ObservableObject
                     { Local(c.Time), c.Group, c.Source, c.User, c.Command, c.Suspicion, c.Detail })),
             "Timeline" => ("timeline", ["Time (local)", "Source", "Event", "File / item", "Detail", "Origin"],
                 TimelineView.Cast<EvidenceRow>().Select(e => new[] { Local(e.Time), e.SourceText, e.KindText, e.Path, e.Detail, e.Origin })),
-            "Findings" or "Inconsistencies" => (Page.ToLowerInvariant(), ["Severity", "Category", "Title", "Time (local)", "Path", "Detail"],
+            "Findings" or "Inconsistencies" => (Page.ToLowerInvariant(), ["Level", "Category", "Title", "Time (local)", "Path", "Detail"],
                 (Page == "Findings" ? FindingsView : InconsistencyView).Cast<Finding>().Select(f => new[]
-                    { f.Severity.ToString(), Display.Category(f.Category), f.Title, Local(f.TimeUtc), f.Path, f.Detail })),
+                    { Core.Analysis.Verdict.Name(f.Severity), Display.Category(f.Category), f.Title, Local(f.TimeUtc), f.Path, f.Detail })),
             "Memory" => ("memory", ["Process", "PID", "Path", "Recorded time", "Raw"],
                 MemoryView.Cast<MemoryHit>().Select(m => new[] { m.Process, m.Pid.ToString(), m.Path, m.RecordedTime, m.Raw })),
+            _ when IsFilePage && ShowRecords => (OnlySource?.ToString().ToLowerInvariant() ?? "records",
+                ["Source", "Time (local)", "Name", "Entry", "Run count", "Runs kept (local)", "User", "Publisher", "Product", "Version", "SHA-1",
+                 "Status", "Signature", "Signer", "Record", "Files named", "Disguised code", "Path"],
+                SourceView.Cast<SourceRow>().Select(r => new[]
+                {
+                    r.SourceText, Local(r.Time), r.Name, r.EntryText, r.Item.RunCount?.ToString(), string.Join("; ", r.Item.Runs.Select(t => Local(t))), r.User, r.Publisher, r.Item.Product,
+                    r.Item.Version, r.Sha1, Display.Status(r.Status), Display.Signature(r.Signature), r.Signer, r.Record, r.FileCount.ToString(), string.Join("; ", r.Item.Disguised), r.Path,
+                })),
             _ => (IsFilePage ? Page.ToLowerInvariant() : "files",
                 ["Flag", "Name", "Type", "How", "Last run (local)", "Run count", "Status", "Status detail", "Sources", "Signature", "Signer", "SHA-256", "Path"],
                 (IsFilePage ? FilesView.Cast<FileRow>() : _files).Select(f => new[]

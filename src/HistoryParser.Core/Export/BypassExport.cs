@@ -30,21 +30,25 @@ main{max-width:1400px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);font-size:13px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
 th{cursor:pointer;color:var(--sub);background:#1c212a}.High,.Bad,.True{color:var(--high)}.Medium,.Warning{color:var(--med)}.Low{color:var(--low)}.Ok{color:var(--ok)}
+.lvHigh{color:var(--high)}.lvMedium{color:var(--low)}.lvLow,.lvInfo{color:var(--sub)}
 .wrap{overflow-x:auto}
 </style></head><body><main>
 """);
         sb.Append($"<h1 id=\"tampering\">Tampering &amp; bypasses — {E(m.ComputerName)}</h1>");
         sb.Append($"<div class=sub>{E(m.OsVersion)} · user {E(m.UserName)} · scanned {T(r.History.StartedUtc)} ({E(m.TimeZone)}) · boot {T(m.BootTimeUtc)} · " +
                   $"elevated: {(m.IsElevated ? "yes" : "NO")}{(r.PrivateDetailsHidden ? " · private details hidden" : "")}</div>");
-        sb.Append("<p class=sub>Findings are leads to investigate, not verdicts. Times are the scanned machine's local time.</p><div class=grid>");
+        if (r.History.NotScanned.Count > 0) sb.Append($"<p class=Medium>Left out of this scan by choice, so not looked at: {E(string.Join(", ", r.History.NotScanned))}.</p>");
+        sb.Append("<p class=sub>Flagged: shows tampering or a run with no everyday reason, in this session or true of the PC now. " +
+                  "Listed: has everyday reasons too, or is older than this session. Background: kept, out of the way. " +
+                  "Times are the scanned machine's local time.</p><div class=grid>");
         foreach (var sev in new[] { Severity.High, Severity.Medium, Severity.Low })
-            sb.Append($"<div class=card><div class=sub>{sev}</div><div class='big {sev}'>{r.Findings.Count(f => f.Severity == sev)}</div></div>");
+            sb.Append($"<div class=card><div class=sub>{Analysis.Verdict.Name(sev)}</div><div class='big lv{sev}'>{r.Findings.Count(f => f.Severity == sev)}</div></div>");
         sb.Append($"<div class=card><div class=sub>USB devices</div><div class=big>{r.UsbDevices.Count}</div></div>");
         sb.Append($"<div class=card><div class=sub>Deleted log records</div><div class=big>{r.RecordGaps.Sum(g => g.Missing)}</div></div></div>");
 
-        sb.Append("<h2>Findings</h2><div class=wrap><table class=sortable><tr><th>Severity</th><th>Category</th><th>Title</th><th>Time</th><th>Detail</th></tr>");
+        sb.Append("<h2>Findings</h2><div class=wrap><table class=sortable><tr><th>Level</th><th>Category</th><th>Title</th><th>Time</th><th>Detail</th></tr>");
         foreach (var f in r.Findings)
-            sb.Append($"<tr><td class={f.Severity}>{f.Severity}</td><td>{E(Display.Category(f.Category))}</td><td>{E(f.Title)}</td><td>{T(f.TimeUtc)}</td><td>{E(f.Detail)}</td></tr>");
+            sb.Append($"<tr><td class=lv{f.Severity}>{Analysis.Verdict.Name(f.Severity)}</td><td>{E(Display.Category(f.Category))}</td><td>{E(f.Title)}</td><td>{T(f.TimeUtc)}</td><td>{E(f.Detail)}</td></tr>");
         sb.Append("</table></div>");
 
         Table(sb, "Session", r.Session);

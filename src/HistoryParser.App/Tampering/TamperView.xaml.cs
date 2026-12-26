@@ -10,9 +10,12 @@ public partial class TamperView : UserControl
 {
     TamperViewModel? Vm => DataContext as TamperViewModel;
 
+    internal IReadOnlyList<System.Windows.Controls.Primitives.ToggleButton> MenuButtons { get; }
+
     public TamperView()
     {
         InitializeComponent();
+        MenuButtons = Converters.Menus.CloseOnSecondPress(this);
         // Clicking a row on a page with a details panel shows everything about it (rows without details are ignored).
         AddHandler(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, e) =>
         {

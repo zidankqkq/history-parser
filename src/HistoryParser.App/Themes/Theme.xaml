@@ -40,6 +40,7 @@
 
     <SolidColorBrush x:Key="High" Color="#FF5C5C" />
     <SolidColorBrush x:Key="HighSoft" Color="#3A1C20" />
+    <SolidColorBrush x:Key="HighLine" Color="#5A2A30" />
     <SolidColorBrush x:Key="Medium" Color="#FFB547" />
     <SolidColorBrush x:Key="MediumSoft" Color="#3A2D16" />
     <SolidColorBrush x:Key="Low" Color="#4DA3FF" />
@@ -78,6 +79,14 @@
     <Style x:Key="Sub" TargetType="TextBlock">
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="Foreground" Value="{StaticResource TextSub}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <!-- The name of what is open in a side pane: the same on every page. -->
+    <Style x:Key="PaneTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource DisplayFont}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource Text}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style x:Key="Caps" TargetType="TextBlock">
@@ -382,6 +391,7 @@
     <!-- "36 hidden": opens the list of what is kept out of the way on this page, each kind with its count and a switch to
          show it. Looks like text until pointed at, because it is a statement about the list first and a control second. -->
     <Style x:Key="HiddenToggle" TargetType="ToggleButton">
+        <Setter Property="Tag" Value="&#xED1A;" />
         <Setter Property="Foreground" Value="{StaticResource TextSub}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="Cursor" Value="Hand" />
@@ -392,7 +402,7 @@
                     <Border x:Name="b" Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="1"
                             CornerRadius="{StaticResource RadiusM}" Padding="12,7">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Icon}" Text="&#xED1A;" FontSize="12" Margin="0,1,8,0" Foreground="{StaticResource TextFaint}" />
+                            <TextBlock Style="{StaticResource Icon}" Text="{TemplateBinding Tag}" FontSize="12" Margin="0,1,8,0" Foreground="{StaticResource TextFaint}" />
                             <ContentPresenter VerticalAlignment="Center" />
                             <TextBlock Style="{StaticResource Icon}" Text="&#xE70D;" FontSize="9" Margin="8,2,0,0" Foreground="{StaticResource TextFaint}" />
                         </StackPanel>
@@ -416,6 +426,35 @@
         </Setter>
     </Style>
     <!-- The surface of a list that drops down from a button. -->
+    <!-- A line that opens what is folded under it: a chevron and what waits there. -->
+    <Style x:Key="Fold" TargetType="ToggleButton">
+        <Setter Property="Foreground" Value="{StaticResource TextSub}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent" Padding="0,4">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="Chevron" Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="9" VerticalAlignment="Center" Margin="1,1,8,0" />
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chevron" Property="Text" Value="&#xE70D;" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource Text}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="PopupCard" TargetType="Border">
         <Setter Property="Background" Value="{StaticResource Surface2}" />
         <Setter Property="BorderBrush" Value="{StaticResource LineStrong}" />
@@ -426,6 +465,91 @@
         <Setter Property="Effect">
             <Setter.Value>
                 <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.45" Color="Black" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- A box in a list to pick from. Partly ticked: some of what it stands for. -->
+    <Style x:Key="PickBox" TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{StaticResource Text}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <StackPanel Orientation="Horizontal" Background="Transparent">
+                        <Border x:Name="box" Width="18" Height="18" CornerRadius="{StaticResource RadiusS}" Background="{StaticResource Surface3}" BorderBrush="{StaticResource LineStrong}" BorderThickness="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="tick" Style="{StaticResource Icon}" Text="&#xE73E;" FontSize="10" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden" />
+                        </Border>
+                        <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource AccentHover}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="box" Property="Background" Value="{StaticResource Accent}" />
+                            <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Accent}" />
+                            <Setter TargetName="tick" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="{x:Null}">
+                            <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Accent}" />
+                            <Setter TargetName="tick" Property="Text" Value="&#xE738;" />
+                            <Setter TargetName="tick" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- The name beside a box: a click picks only that one. -->
+    <Style x:Key="PickName" TargetType="Button">
+        <Setter Property="Foreground" Value="{StaticResource Text}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="b" Background="Transparent" CornerRadius="{StaticResource RadiusS}" Padding="8,5" Margin="2,0,0,0">
+                        <ContentPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="b" Property="Background" Value="{StaticResource Surface3}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- The other way round: leave out what this one has. -->
+    <Style x:Key="LeaveOut" TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{StaticResource TextFaint}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Border x:Name="b" Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="{StaticResource RadiusS}" Padding="8,3">
+                        <ContentPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                            <Setter Property="Foreground" Value="{StaticResource Text}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="b" Property="Background" Value="{StaticResource HighSoft}" />
+                            <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource High}" />
+                            <Setter Property="Foreground" Value="{StaticResource Text}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>

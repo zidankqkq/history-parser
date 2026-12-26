@@ -38,6 +38,7 @@ public sealed class ScanContext
     public DateTime? ShellStartUtc { get; set; }
 
     public ConcurrentBag<Evidence> Evidence { get; } = new();
+    public ConcurrentBag<SourceRecord> SourceRecords { get; } = new();
     public ConcurrentBag<Finding> Findings { get; } = new();
     public ConcurrentBag<IntegrityCheck> Checks { get; } = new();
     public ConcurrentBag<ClockChange> ClockChanges { get; } = new();
@@ -64,15 +65,28 @@ public sealed class ScanContext
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return DateTime.UtcNow; }
     }
 
+    /// <summary>How long the parts of a reader took, for tracing a slow scan to the part that was slow.</summary>
+    public ConcurrentBag<SourceStatus> Steps { get; } = new();
+
+    /// <summary>Times one part of a reader: <c>using (ctx.Step("Command history: open consoles")) { ... }</c>.</summary>
+    public StepTimer Step(string name) => new(this, name);
+
+    public readonly struct StepTimer(ScanContext ctx, string name) : IDisposable
+    {
+        readonly long _start = System.Diagnostics.Stopwatch.GetTimestamp();
+        public void Dispose() => ctx.Steps.Add(new SourceStatus(name, true, 0, "", System.Diagnostics.Stopwatch.GetElapsedTime(_start)));
+    }
+
     public void Add(Evidence e) => Evidence.Add(e);
 
-    public void Check(string area, string name, CheckState state, string detail) =>
-        Checks.Add(new IntegrityCheck(area, name, state, detail));
+    public void Check(string area, string name, CheckState state, string detail, DateTime? sinceUtc = null) =>
+        Checks.Add(new IntegrityCheck(area, name, state, detail, sinceUtc));
 
     public void Flag(Severity severity, FindingCategory category, string title, string detail,
-        string? path = null, DateTime? timeUtc = null) =>
+        string? path = null, DateTime? timeUtc = null, DateTime? notAfterUtc = null) =>
         Findings.Add(new Finding
         {
             Severity = severity, Category = category, Title = title, Detail = detail, Path = path, TimeUtc = timeUtc,
+            NotAfterUtc = timeUtc == null ? notAfterUtc : null,
         });
 }

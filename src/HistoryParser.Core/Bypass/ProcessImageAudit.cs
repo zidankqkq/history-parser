@@ -34,6 +34,7 @@ public static class ProcessImageAudit
     const int ReplacedBlock = 56;         // a block counts as replaced when this many of its bytes differ
     const int ReportFrom = 2 * Block;     // less than this is a hook or a patch, not replaced code
     const long MaxCodeBytes = 48L * 1024 * 1024;
+    const int Stretch = 1 << 20;          // how much of a section is held at once: whole blocks and whole pages
 
     public static int Run(BypassContext ctx, CancellationToken ct)
     {
@@ -383,33 +384,44 @@ public static class ProcessImageAudit
         int total = 0;
         string where = "";
         long budget = MaxCodeBytes;
+        // A section is tens of megabytes in a large program, and several programs are looked at together. It is compared
+        // a stretch at a time: blocks are counted each by itself, so the count is the one the whole section would give.
+        byte[] onDisk = new byte[Stretch], inMemory = new byte[Stretch], page = new byte[0x1000];
         foreach (var section in image.Sections.Where(s => s.Executable && !s.Writable && s.RawSize > 0))
         {
             int size = (int)Math.Min(Math.Min(section.RawSize, section.VirtualSize == 0 ? section.RawSize : section.VirtualSize), budget);
             if (size < Block || section.RawOffset + (long)size > disk.Length) continue;
             budget -= size;
-            var onDisk = new byte[size];
-            disk.Position = section.RawOffset;
-            if (disk.ReadAtLeast(onDisk, size, throwOnEndOfStream: false) != size) continue;
-            // Encrypted or compressed on disk: the program decrypts itself, so memory is meant to differ.
-            if (Entropy(onDisk.AsSpan(0, Math.Min(size, 1 << 20))) > 7.2) continue;
-
-            // Memory is read page by page; a page that cannot be read (paged out and its file gone) is left as the file's bytes.
-            var inMemory = (byte[])onDisk.Clone();
-            var page = new byte[0x1000];
-            for (int at = 0; at < size; at += 0x1000)
-            {
-                int count = Math.Min(0x1000, size - at);
-                if (Read(h, imageBase + section.VirtualAddress + at, page, count)) Buffer.BlockCopy(page, 0, inMemory, at, count);
-            }
             // The loader writes the addresses of imported functions into their table; that range is its own.
             var skip = image.ImportAddresses.Size > 0 && image.ImportAddresses.Rva >= section.VirtualAddress
                 ? ((int)(image.ImportAddresses.Rva - section.VirtualAddress), (int)(image.ImportAddresses.Rva - section.VirtualAddress + image.ImportAddresses.Size))
                 : default;
-            var (bytes, first) = ReplacedCode(onDisk, inMemory, skip);
-            if (bytes == 0) continue;
-            if (total == 0) where = $"section \"{section.Name}\" (first at 0x{section.VirtualAddress + first:X})";
-            total += bytes;
+            int replaced = 0, firstAt = -1;
+            bool compared = true;
+            for (int done = 0; done < size; done += Stretch)
+            {
+                int length = Math.Min(Stretch, size - done);
+                disk.Position = section.RawOffset + done;
+                if (disk.ReadAtLeast(onDisk.AsSpan(0, length), length, throwOnEndOfStream: false) != length) { compared = false; break; }
+                // Encrypted or compressed on disk: the program decrypts itself, so memory is meant to differ.
+                if (done == 0 && Entropy(onDisk.AsSpan(0, length)) > 7.2) { compared = false; break; }
+
+                // Memory is read page by page; a page that cannot be read (paged out and its file gone) is left as the file's bytes.
+                Buffer.BlockCopy(onDisk, 0, inMemory, 0, length);
+                for (int at = 0; at < length; at += 0x1000)
+                {
+                    int count = Math.Min(0x1000, length - at);
+                    if (Read(h, imageBase + section.VirtualAddress + done + at, page, count)) Buffer.BlockCopy(page, 0, inMemory, at, count);
+                }
+                var (bytes, first) = ReplacedCode(onDisk.AsSpan(0, length), inMemory.AsSpan(0, length),
+                    skip == default ? default : (skip.Item1 - done, skip.Item2 - done));
+                if (bytes == 0) continue;
+                if (firstAt < 0) firstAt = done + first;
+                replaced += bytes;
+            }
+            if (!compared || replaced == 0) continue;
+            if (total == 0) where = $"section \"{section.Name}\" (first at 0x{section.VirtualAddress + firstAt:X})";
+            total += replaced;
         }
         return (total, where);
     }

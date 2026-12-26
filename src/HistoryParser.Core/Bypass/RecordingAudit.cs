@@ -81,6 +81,11 @@ public static class RecordingAudit
         var runs = ctx.History.Timeline.Where(e => e.Source == EvidenceSource.Prefetch && e.Kind == EvidenceKind.Execution && e.TimeUtc.HasValue && e.Origin != null)
             .GroupBy(e => PrefetchName(e.Origin!), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Max(e => e.TimeUtc!.Value), StringComparer.OrdinalIgnoreCase);
+        if (runs.Count == 0 && ctx.History.NotScanned.Contains("Prefetch"))
+        {
+            ctx.Check(Area, "Prefetch keeps up with running programs", CheckState.Unknown, "Prefetch was left out of this scan.");
+            return 0;
+        }
         if (runs.Count == 0)
         {
             // Nothing readable: without administrator rights that is the folder being closed to us, not Prefetch being empty.

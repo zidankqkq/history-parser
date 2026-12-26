@@ -16,21 +16,36 @@ public sealed class BamCollector : ICollector
     public int Collect(ScanContext ctx, CancellationToken ct)
     {
         int items = 0;
-        bool anyKey = false;
+        bool anyKey = false, elevated = WinApi.IsElevated();
+        var access = new List<BamAccess.KeyAccess>();
         foreach (var (service, source) in new[] { ("bam", EvidenceSource.Bam), ("dam", EvidenceSource.Dam) })
         {
             foreach (var sub in new[] { $@"SYSTEM\CurrentControlSet\Services\{service}\State\UserSettings",
                                         $@"SYSTEM\CurrentControlSet\Services\{service}\UserSettings" })
             {
-                using var root = Registry.LocalMachine.OpenSubKey(sub);
+                RegistryKey? users;
+                try { users = Registry.LocalMachine.OpenSubKey(sub); }
+                catch (Exception e) when (elevated && service == "bam" && e is System.Security.SecurityException or UnauthorizedAccessException)
+                {
+                    // Closed to an administrator: that is the finding, and nothing below it can be read.
+                    BamAccess.Report(ctx, [new BamAccess.KeyAccess(sub, "every account's entries", null)], elevated);
+                    throw;
+                }
+                using var root = users;
                 if (root == null) continue;
                 anyKey = true;
+                if (service == "bam") access.Add(BamAccess.Read(sub, "every account's entries"));
                 foreach (var sid in root.GetSubKeyNames())
                 {
                     ct.ThrowIfCancellationRequested();
-                    using var userKey = root.OpenSubKey(sid);
-                    if (userKey == null) continue;
                     string user = WinApi.SidToName(sid);
+                    if (service == "bam") access.Add(BamAccess.Read($@"{sub}\{sid}", $"the entries of {user}"));
+                    RegistryKey? opened;
+                    // One account's key that is closed must not keep the others from being read; the check above reports it.
+                    try { opened = root.OpenSubKey(sid); }
+                    catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { continue; }
+                    using var userKey = opened;
+                    if (userKey == null) continue;
                     DateTime? newest = null;
                     foreach (var valueName in userKey.GetValueNames())
                     {
@@ -45,11 +60,20 @@ public sealed class BamCollector : ICollector
                             Path = ctx.Paths.Normalize(valueName), TimeUtc = time, Origin = user,
                             Detail = $"Last execution for {user}",
                         });
+                        ctx.SourceRecords.Add(new SourceRecord
+                        {
+                            Source = EvidenceSource.Bam, Path = ctx.Paths.Normalize(valueName), TimeUtc = time, User = user, Record = service.ToUpperInvariant(),
+                        });
                         items++;
                     }
 
                     // Deleting a value updates the key's write time; normally it equals the newest entry.
                     var keyWritten = WinApi.GetKeyLastWriteUtc(userKey);
+                    if (source == EvidenceSource.Bam && keyWritten is { } stamped && WinApi.IsWholeSecond(stamped))
+                        ctx.Flag(Severity.High, FindingCategory.Integrity, $"Registry key time was set by a program: BAM entries of {user}",
+                            $"The BAM key of {user} says it was last written at {Util.When.L(stamped)} exactly, with no fraction of a second. Windows stamps a " +
+                            "key to a ten-millionth of a second, so a whole second comes up by chance once in ten million writes. A program that gives a " +
+                            "key another time, to hide that entries were removed, writes whole seconds.");
                     if (source == EvidenceSource.Bam && keyWritten is { } kw && newest is { } nw &&
                         kw - nw > TimeSpan.FromMinutes(10) && kw > ctx.BootUtc.AddMinutes(5))
                     {
@@ -61,8 +85,16 @@ public sealed class BamCollector : ICollector
                 }
             }
         }
+        BamAccess.Report(ctx, access, elevated);
         if (!anyKey)
-            ctx.Check("BAM", "BAM registry data", CheckState.Warning, "No BAM UserSettings key found.");
+        {
+            using var driver = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\bam");
+            ctx.Check("BAM", "BAM registry data", driver != null ? CheckState.Bad : CheckState.Warning, "No BAM UserSettings key found.");
+            if (driver != null)
+                ctx.Flag(Severity.High, FindingCategory.AntiForensics, "BAM's records key is gone",
+                    @"HKLM\SYSTEM\CurrentControlSet\Services\bam exists, but the UserSettings key that holds every BAM entry does not. Windows creates it " +
+                    "itself and never removes it, so the entries were deleted together with their key.", timeUtc: WinApi.GetKeyLastWriteUtc(driver));
+        }
         return items;
     }
 }

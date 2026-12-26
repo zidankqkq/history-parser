@@ -267,6 +267,17 @@ internal static class NativeMethods
     public const uint FILE_SHARE_DELETE = 4;
     public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
 
+    /// <summary>A file's four times as the file system keeps them; ChangeTime is when the entry itself last changed.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FILE_BASIC_INFO
+    {
+        public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+        public uint FileAttributes;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_BASIC_INFO info, int size);
+
     [StructLayout(LayoutKind.Sequential)]
     public struct BY_HANDLE_FILE_INFORMATION
     {

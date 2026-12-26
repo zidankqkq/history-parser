@@ -16,7 +16,30 @@
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- The program is in English only: the .NET runtime's own messages in thirteen other languages are left out. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <!-- Parts of the .NET runtime that this program cannot reach, left out of the one file. Nothing of the program's own
+       code is removed or changed (it is not trimmed): these are whole files of the runtime, each for a use that does
+       not exist here -
+         mscordaccore, mscordbi, Microsoft.DiaSymReader.Native: for a debugger attached to the program;
+         msquic: the HTTP/3 network library (the program never goes online);
+         System.Windows.Controls.Ribbon: an Office-style toolbar control;
+         PresentationFramework.Luna / .Royale / .Fluent: looks for Windows XP themes, and one this program does not turn on.
+       The looks Windows 10 and 11 use (Aero2, AeroLite for high contrast, Aero, Classic) stay. So do the spare memory
+       managers (clrgc, clrgcexp): a PC set up to use one (DOTNET_GCName) could not start the program without it. -->
+  <Target Name="LeaveOutUnusedRuntimeFiles" AfterTargets="ResolveRuntimePackAssets" Condition="'$(Configuration)' == 'Release'">
+    <ItemGroup>
+      <_Unused Include="@(RuntimePackAsset)" Condition="
+        $([System.String]::Copy('%(Filename)').StartsWith('mscordaccore')) or '%(Filename)' == 'mscordbi' or
+        $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native')) or
+        '%(Filename)' == 'msquic' or
+        '%(Filename)' == 'System.Windows.Controls.Ribbon' or
+        '%(Filename)' == 'PresentationFramework.Luna' or '%(Filename)' == 'PresentationFramework.Royale' or '%(Filename)' == 'PresentationFramework.Fluent'" />
+      <RuntimePackAsset Remove="@(_Unused)" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <ProjectReference Include="..\HistoryParser.Core\HistoryParser.Core.csproj" />

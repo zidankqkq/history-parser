@@ -83,12 +83,51 @@ public sealed class Correlator
         return records;
     }
 
+    /// <summary>
+    /// When the file last ran. For something that is loaded (a library, a jar) that is the latest run of what loaded it.
+    /// A program that has a record of its own start is dated by those records alone: another program's Prefetch file
+    /// naming it only says that program opened it at some run, and is stamped with that program's latest run. The
+    /// Windows prompt for administrator rights opens every program it is asked about, so without this every program
+    /// ever started as administrator showed the time of the newest prompt - the screensharer's own - as its last run.
+    /// </summary>
+    internal static DateTime? LastRun(IReadOnlyCollection<Evidence> items, FileType type)
+    {
+        var started = items.Where(e => e.Kind == EvidenceKind.Execution && e.TimeUtc.HasValue).ToList();
+        var runs = type == FileType.Exe && started.Count > 0
+            ? started
+            : items.Where(e => e.Kind is EvidenceKind.Execution or EvidenceKind.LoadedModule && e.TimeUtc.HasValue).ToList();
+        return runs.Count > 0 ? runs.Max(e => e.TimeUtc) : null;
+    }
+
+    /// <summary>
+    /// The spelling a file is shown under, of the ones its records give. Prefetch writes paths in capitals and Amcache in
+    /// small letters; folders that are still there get their real spelling back, but the name of a file that is gone
+    /// stays as the record had it. So the choice is made on the file's own name: one with both cases is a real spelling,
+    /// then one with small letters, then the folders by the same measure. Equal ones go by the text, so the same
+    /// records give the same name on every scan.
+    /// </summary>
+    internal static string ShownSpelling(IEnumerable<string> paths)
+    {
+        static int Cases(ReadOnlySpan<char> s)
+        {
+            bool lower = false, upper = false;
+            foreach (char c in s) { lower |= char.IsLower(c); upper |= char.IsUpper(c); }
+            return lower && upper ? 2 : lower ? 1 : 0;
+        }
+        static int Score(string p)
+        {
+            int cut = p.LastIndexOf('\\') + 1;
+            // The drive letter is a capital in every spelling: it says nothing.
+            return Cases(p.AsSpan(cut)) * 3 + Cases(p.AsSpan(Math.Min(2, cut), cut - Math.Min(2, cut)));
+        }
+        return paths.OrderByDescending(Score).ThenBy(p => p, StringComparer.Ordinal).First();
+    }
+
     FileRecord CreateRecord(List<Evidence> items)
     {
         // Prefer the spelling the file really has for display: Prefetch paths are all upper case and Amcache's all lower,
         // so one with both wins, then one with any lower case.
-        var display = items.Select(e => e.Path).FirstOrDefault(p => p.Length > 3 && p.Skip(2).Any(char.IsLower) && p.Skip(2).Any(char.IsUpper))
-                      ?? items.Select(e => e.Path).FirstOrDefault(p => p.Any(char.IsLower)) ?? items[0].Path;
+        var display = ShownSpelling(items.Select(e => e.Path));
         var r = new FileRecord { Path = display, Name = Path.GetFileName(display) };
         r.Evidence.AddRange(items.OrderByDescending(e => e.TimeUtc ?? DateTime.MinValue));
         // A file whose content shows it is something else (a jar named .png) is listed as what it really is.
@@ -97,8 +136,7 @@ public sealed class Correlator
         r.Routine = _routine(display);
         r.IsWindowsFile = r.Routine != null && RoutineFiles.InWindowsFolder(display);
 
-        var runs = items.Where(e => e.Kind is EvidenceKind.Execution or EvidenceKind.LoadedModule && e.TimeUtc.HasValue).ToList();
-        r.LastExecutionUtc = runs.Count > 0 ? runs.Max(e => e.TimeUtc) : null;
+        r.LastExecutionUtc = LastRun(items, r.Type);
         r.LastActivityUtc = items.Where(e => e.TimeUtc.HasValue).Select(e => e.TimeUtc).DefaultIfEmpty(null).Max();
         r.WasExecutedDirectly = items.Any(e => e.Kind == EvidenceKind.Execution);
         r.WasLoaded = items.Any(e => e.Kind == EvidenceKind.LoadedModule);
@@ -235,7 +273,9 @@ public sealed class Correlator
         // loader's latest run, and the module may have been loaded on an earlier one.
         // BAM/DAM stamp when the process ended, and updaters rename a program while it is still running
         // (Discord.exe.old, old_chrome.exe), so for a rename only a start time makes the order impossible.
-        bool endTime = lastRun.Source is EvidenceSource.Bam or EvidenceSource.Dam or EvidenceSource.CrashReport;
+        // The jump-list time, RADAR and the tracing key say the program was running then, not that it started then.
+        bool endTime = lastRun.Source is EvidenceSource.Bam or EvidenceSource.Dam or EvidenceSource.CrashReport
+            or EvidenceSource.JumpListTime or EvidenceSource.Radar or EvidenceSource.Tracing;
         if (lastRun.Kind == EvidenceKind.Execution && lastRun.TimeUtc > gone + _tol && !recreated &&
             !(endTime && r.Status == FileStatus.Renamed))
         {

@@ -20,15 +20,16 @@ public static class ArgumentAudit
     public static int Run(BypassContext ctx, CancellationToken ct)
     {
         int items = 0;
-        items += Running(ctx, ct);
-        items += ProcessEvents(ctx);
-        if (ctx.ReadGameLogs) items += LauncherLogs(ctx, ct);
+        using (ctx.Step("Program arguments: running programs")) items += Running(ctx, ct);
+        using (ctx.Step("Program arguments: process-creation events")) items += ProcessEvents(ctx);
+        if (ctx.ReadGameLogs)
+            using (ctx.Step("Program arguments: game and launcher logs")) items += LauncherLogs(ctx, ct);
         return items;
     }
 
     /// <summary>
-    /// Java agents shipped by legitimate launchers. A command line whose only agents are these is
-    /// reported as Low instead of Medium (they still show on the Arguments page).
+    /// File names of Java agents that launchers ship. Used to say so in the reason and for nothing else: a name is all
+    /// that is matched, and anything can carry it, so an agent under one of these names is listed like any other.
     /// </summary>
     internal static readonly Dictionary<string, string> KnownLauncherAgents = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -89,13 +90,16 @@ public static class ArgumentAudit
     static void Record(BypassContext ctx, string program, int? pid, string commandLine, string source, DateTime? time,
         bool includeWildcardRules = true, HashSet<string>? reported = null)
     {
+        // The game's command line carries the account's session token: its value is never kept (see Util.Secrets).
+        commandLine = Util.Secrets.Mask(commandLine);
         var reasons = ctx.ArgumentRules.Match(program, commandLine, includeWildcardRules);
         var severity = Severity.Medium;
         if (reasons.Count > 0 && KnownLauncher(AgentsIn(commandLine)) is { } launcher)
         {
-            // The only agent is the launcher's own: say so instead of "loads a Java agent".
-            reasons = reasons.Select(r => r.Contains("Java agent", StringComparison.Ordinal) ? $"uses {launcher}'s own Java agent" : r).ToList();
-            if (reasons.All(r => r.StartsWith("uses ", StringComparison.Ordinal))) severity = Severity.Low;
+            // The agent carries the name of a launcher's own. That is said, and it changes nothing: the name is all that
+            // was matched, and a file under that name can be anything.
+            reasons = reasons.Select(r => r.Contains("Java agent", StringComparison.Ordinal)
+                ? $"loads a Java agent with the file name of {launcher}'s own (the name only; the file is not checked here)" : r).ToList();
         }
 
         // Java runs "-jar cape.png" as happily as "-jar client.jar": a jar under another name is hiding.
@@ -170,25 +174,145 @@ public static class ArgumentAudit
         return items;
     }
 
-    /// <summary>instrument.dll = a Java agent is active; a module whose file is gone = loaded then deleted.</summary>
+    /// <summary>
+    /// instrument.dll = Java's agent library is in use; a module whose file is gone = loaded, then moved or deleted.
+    /// Both are stated as what was read. An agent that is not on the command line is not proof of injection: Java also
+    /// takes agents from its environment, from argument files and from the jar it starts, and a mod or client that
+    /// attaches to its own game loads the same library. So each of those places is read and named before anything is said.
+    /// </summary>
     static void InspectJava(BypassContext ctx, int pid, string program, string commandLine)
     {
         var modules = Modules(pid);
         if (modules.Any(m => Path.GetFileName(m).Equals("instrument.dll", StringComparison.OrdinalIgnoreCase)))
         {
             var agents = AgentsIn(commandLine);
-            if (agents.Count == 0)
-                ctx.Flag(Severity.High, FindingCategory.Process, $"Java agent attached to running {program} (pid {pid})",
-                    "A Java agent is loaded in the game but none was given on its command line, so one was attached after it " +
-                    "started — the way many injection clients load.");
-            else if (KnownLauncher(agents) == null)
+            var elsewhere = AgentsNamedElsewhere(commandLine, WinApi.GetEnvironment(pid));
+            if (agents.Count > 0)
                 ctx.Flag(Severity.Medium, FindingCategory.Process, $"Java agent active in {program} (pid {pid})",
-                    $"The game was started with Java agent(s): {string.Join(", ", agents)}. Some clients use agents legitimately; " +
-                    "check what each one is.");
+                    $"The game was started with Java agent(s) on its command line: {string.Join(", ", agents)}. Launchers and clients use agents too; " +
+                    "what each one is has to be read from the file." +
+                    (KnownLauncher(agents) is { } launcher ? $" The file name is that of {launcher}'s own agent; the name is all that was matched." : ""));
+            else if (elsewhere.Agents.Count > 0)
+                ctx.Flag(Severity.Medium, FindingCategory.Process, $"Java agent active in {program} (pid {pid})",
+                    $"The command line names no agent; it is named {string.Join("; ", elsewhere.Agents)}. An agent given this way does not show " +
+                    "in the command line, which is a reason to use it. What the agent is has to be read from the file.");
+            else
+                ctx.Flag(Severity.Medium, FindingCategory.Process, $"Java agent in {program} (pid {pid}) that is not on its command line",
+                    "Java's agent library (instrument.dll) is loaded in this process, and its command line names no agent. " +
+                    $"The other places an agent can be named at start were read: {string.Join("; ", elsewhere.Checked)}. " +
+                    (elsewhere.Complete
+                        ? "None names one, so an agent was loaded while the game was running. A mod or a client that attaches to its own game does that, " +
+                          "and so does a program that injects into it. "
+                        : "Not all of them could be read, so the agent was either named in one of those or loaded while the game was running. ") +
+                    "Which agent it is cannot be read from outside the game.");
         }
-        foreach (var m in modules.Where(m => m.Length > 3 && m[1] == ':' && !File.Exists(m)))
-            ctx.Flag(Severity.High, FindingCategory.Process, $"Code loaded from a deleted file in {program}",
-                $"{program} (pid {pid}) has {m} loaded, but that file no longer exists. It was loaded and then deleted.", m);
+        foreach (var m in modules.Where(m => m.Length > 3 && m[1] == ':'))
+        {
+            // "Not found" and "could not be looked at" are different answers, and only the first says anything.
+            switch (IsGone(m))
+            {
+                case true:
+                    ctx.Flag(Severity.High, FindingCategory.Process, $"Code loaded from a deleted file in {program}",
+                        $"{program} (pid {pid}) has {m} loaded, and there is no file at that path now (the folder was read and does not hold it). " +
+                        "Windows does not let a loaded library be deleted the ordinary way, so it was renamed or moved after loading, or loaded from a file opened for deletion.", m);
+                    break;
+                case null:
+                    ctx.Flag(Severity.Low, FindingCategory.Process, $"Loaded file could not be checked in {program}",
+                        $"{program} (pid {pid}) has {m} loaded, and whether that file is still there could not be read (the folder or drive did not answer). Nothing follows from that.", m);
+                    break;
+            }
+        }
+    }
+
+    static readonly System.Text.RegularExpressions.Regex ArgumentFile = new(@"(?:^|\s)@(""[^""]+""|[^\s""]+)");
+
+    /// <summary>
+    /// The places besides the command line where an agent can be named when Java starts: three environment variables, the
+    /// argument files the command line points at, and the manifest of the jar it starts (Launcher-Agent-Class).
+    /// </summary>
+    /// <param name="environment">The process's environment; null when it could not be read.</param>
+    /// <returns>The agents found, each with where it is named; what was read, for the finding; and whether every place could be read.</returns>
+    internal static (List<string> Agents, List<string> Checked, bool Complete) AgentsNamedElsewhere(string commandLine, IReadOnlyDictionary<string, string>? environment)
+    {
+        var agents = new List<string>();
+        var looked = new List<string>();
+        bool complete = true;
+
+        string[] variables = ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
+        if (environment == null)
+        {
+            complete = false;
+            looked.Add($"its environment ({string.Join(", ", variables)}) could not be read");
+        }
+        else
+        {
+            var set = variables.Where(v => environment.TryGetValue(v, out var value) && value.Length > 0).ToList();
+            foreach (var v in set)
+                foreach (var a in AgentsIn(environment[v])) agents.Add($"in its environment variable {v}: {a}");
+            looked.Add(set.Count == 0 ? $"its environment sets none of {string.Join(", ", variables)}"
+                : $"its environment sets {string.Join(", ", set)}, {(agents.Count > 0 ? "which names one" : "with no agent in it")}");
+        }
+
+        var files = ArgumentFile.Matches(commandLine).Select(m => m.Groups[1].Value.Trim('"')).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        int read = 0, before = agents.Count;
+        foreach (var file in files)
+        {
+            try
+            {
+                if (!File.Exists(file)) continue; // "@name" is also just text in a game's own arguments
+                if (new FileInfo(file).Length > 4 << 20) { complete = false; continue; }
+                read++;
+                foreach (var a in AgentsIn(File.ReadAllText(file))) agents.Add($"in the argument file {file}: {a}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { complete = false; }
+        }
+        looked.Add(files.Count == 0 ? "the command line points at no argument file"
+            : $"{read} of {files.Count} argument file(s) read, {(agents.Count > before ? "one names an agent" : "none names an agent")}");
+
+        if (JarArgument.Match(commandLine) is { Success: true } jar)
+        {
+            string path = jar.Groups[1].Success ? jar.Groups[1].Value : jar.Groups[2].Value;
+            try
+            {
+                using var zip = ZipFile.OpenRead(path);
+                string manifest = "";
+                if (zip.GetEntry("META-INF/MANIFEST.MF") is { Length: < 1 << 20 } entry)
+                {
+                    using var reader = new StreamReader(entry.Open());
+                    manifest = reader.ReadToEnd();
+                }
+                var line = manifest.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("Launcher-Agent-Class:", StringComparison.OrdinalIgnoreCase));
+                if (line != null) agents.Add($"by the jar it was started from ({path}), whose manifest says {line}");
+                looked.Add(line != null ? "the jar it was started from names one in its manifest" : "the jar it was started from names none in its manifest");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
+            {
+                complete = false;
+                looked.Add($"the jar it was started from ({path}) could not be read");
+            }
+        }
+        else looked.Add("it was not started from a jar with -jar, so no jar's manifest can name one");
+        return (agents, looked, complete);
+    }
+
+    /// <summary>
+    /// True: nothing is at that path, and the folder (or, when the folder is gone as well, the drive) answered. False: it is
+    /// there. Null: it cannot be told - access was refused, or the drive did not answer. A failed look is not "deleted".
+    /// </summary>
+    internal static bool? IsGone(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return false;
+        }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException)
+        {
+            try { return Path.GetPathRoot(path) is { Length: > 0 } root && Directory.Exists(root) ? true : null; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
     public static List<string> Modules(int pid)
@@ -260,26 +384,38 @@ public static class ArgumentAudit
                 if (Directory.Exists(dir)) files.AddRange(LogFiles(dir, 0));
             }
 
+        var chosen = files.Where(f => ctx.NowUtc - f.LastWriteTimeUtc < TimeSpan.FromDays(90))
+            .OrderByDescending(f => f.LastWriteTimeUtc).Take(MaxLogFiles).ToList();
+        // Reading and matching a log is the slow part and each file stands by itself, so the files are read side by
+        // side. What was found is recorded afterwards in the files' own order, newest first, exactly as before.
+        var found = new List<string>?[chosen.Count];
+        Parallel.For(0, chosen.Count, new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8) }, i =>
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var hits = new List<string>();
+            try
+            {
+                foreach (var line in ReadLines(chosen[i]))
+                {
+                    if (line.Length < 8 || !line.Contains('-')) continue;
+                    // Game logs: only the Java rules, not the "any program" word list (mods log words like "@Inject").
+                    if (ctx.ArgumentRules.Match("javaw.exe", line, includeWildcard: false).Count == 0) continue;
+                    if (seen.Add(line)) hits.Add(line);
+                }
+            }
+            // A log that breaks off part way (still being written, a damaged archive) keeps what was read before that.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            found[i] = hits;
+        });
+
         int items = 0;
         var reported = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var file in files.Where(f => ctx.NowUtc - f.LastWriteTimeUtc < TimeSpan.FromDays(90))
-                     .OrderByDescending(f => f.LastWriteTimeUtc).Take(MaxLogFiles))
-        {
-            ct.ThrowIfCancellationRequested();
-            IEnumerable<string> lines;
-            try { lines = ReadLines(file); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { continue; }
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var line in lines)
+        for (int i = 0; i < chosen.Count; i++)
+            foreach (var line in found[i] ?? [])
             {
-                if (line.Length < 8 || !line.Contains('-')) continue;
-                // Game logs: only the Java rules, not the "any program" word list (mods log words like "@Inject").
-                if (ctx.ArgumentRules.Match("javaw.exe", line, includeWildcard: false).Count == 0) continue;
-                if (!seen.Add(line)) continue;
-                Record(ctx, "javaw.exe", null, line.Trim(), $"Launcher log: {file.FullName}", file.LastWriteTimeUtc, false, reported);
+                Record(ctx, "javaw.exe", null, line.Trim(), $"Launcher log: {chosen[i].FullName}", chosen[i].LastWriteTimeUtc, false, reported);
                 items++;
             }
-        }
         return items;
     }
 
@@ -316,14 +452,12 @@ public static class ArgumentAudit
         using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         Stream s = file.Name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? new GZipStream(fs, CompressionMode.Decompress) : fs;
         using var reader = new StreamReader(s);
-        var lines = new List<string>();
         long total = 0;
         for (string? line = reader.ReadLine(); line != null && total < MaxLogBytes * 4; line = reader.ReadLine())
         {
             total += line.Length;
-            lines.Add(line);
+            yield return line;
         }
-        return lines;
     }
 }
 

@@ -32,6 +32,12 @@ public sealed class AmcacheCollector : ICollector
             return 0;
         }
         var hive = new Parsers.RegistryHive(LockedFile.Read(path));
+        int drivers = 0;
+        foreach (var driver in Analysis.SourceLists.AmcacheDrivers(hive, ctx.Paths.Normalize))
+        {
+            ctx.SourceRecords.Add(driver);
+            drivers++;
+        }
         var files = hive.Root.Path(@"Root\InventoryApplicationFile");
         if (files == null)
         {
@@ -57,10 +63,15 @@ public sealed class AmcacheCollector : ICollector
                          (sha1.Length > 0 ? $"; SHA-1 {sha1}" : "") +
                          (publisher.Length > 0 ? $"; publisher {publisher}" : "") + (product.Length > 0 ? $"; product {product}" : ""),
             });
+            ctx.SourceRecords.Add(new SourceRecord
+            {
+                Source = EvidenceSource.Amcache, Path = ctx.Paths.Normalize(lower), TimeUtc = key.LastWriteUtc, Sha1 = sha1,
+                Publisher = publisher, Product = product, Version = v.GetValueOrDefault("Version") as string ?? "",
+            });
             items++;
         }
         ctx.Check("Amcache", "Amcache.hve", items > 0 ? CheckState.Ok : CheckState.Warning,
-            $"{items:N0} program files recorded, newest entry {Util.When.L(newest)}. Windows writes some entries a while after the run, so the very latest may be missing.");
+            $"{items:N0} program files and {drivers:N0} drivers recorded, newest entry {Util.When.L(newest)}. Windows writes some entries a while after the run, so the very latest may be missing.");
         return items;
     }
 }

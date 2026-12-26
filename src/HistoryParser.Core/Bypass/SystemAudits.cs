@@ -96,9 +96,10 @@ public static class SoftwareAudit
         // Windows Installer: 11724 = product removed, 1034 = removal completed.
         foreach (var r in Events.Read("Application", "*[System[Provider[@Name='MsiInstaller'] and (EventID=11724 or EventID=1034)]]", 2000))
         {
-            string product = r.Properties.Count > 0 ? r.Properties[0].Value as string ?? "" : "";
+            var values = r.Properties; // asked for once: Windows renders the whole event again each time it is asked
+            string product = values.Count > 0 ? values[0].Value as string ?? "" : "";
             if (product.Length == 0) continue;
-            Add(ctx, product, r.Properties.Count > 1 ? r.Properties[1].Value as string ?? "" : "", "", Events.Utc(r), "Uninstalled");
+            Add(ctx, product, values.Count > 1 ? values[1].Value as string ?? "" : "", "", Events.Utc(r), "Uninstalled");
             items++;
         }
         return items;
@@ -276,6 +277,7 @@ public static class ArtifactAudit
         var ran = ctx.History.Files.Where(f => f.WasExecutedDirectly || f.WasLoaded).Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var ours = ctx.History.Files.Where(f => f.IsThisTool).Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var windowsDeletes = new List<Evidence>();
+        var gone = new List<(Evidence E, bool Update, bool Ran)>();
         DateTime opened = ctx.OpenedUtc < ctx.NowUtc ? ctx.OpenedUtc : ctx.NowUtc;
         // A record dated later than this moment was written under another clock (the clock was moved back since). It did not
         // happen "after this program was opened", so it is left to the clock checks.
@@ -304,11 +306,35 @@ public static class ArtifactAudit
             if (Analysis.RoutineFiles.InWindowsFolder(e.Path) && !ran.Contains(e.Path)) { windowsDeletes.Add(e); continue; }
             if (Util.FileTypes.IsInstallerTemp(e.Path) && !ran.Contains(e.Path)) continue;
             if (Util.FileTypes.FromPath(e.Path) == FileType.Script && !ran.Contains(e.Path)) continue; // scripts come and go; only one that ran matters
-            bool update = Rewritten(e) || LooksLikeUpdate(e.Path);
-            ctx.Flag(update ? Severity.Low : Severity.Medium, FindingCategory.Deletion, "Program deleted right before the scan",
-                $"{e.Path} was deleted at {Util.When.L(e.TimeUtc)}, {(ctx.NowUtc - e.TimeUtc!.Value).TotalMinutes:0} min before the scan." +
-                (update ? " It sits in an app's update or version folder (or was replaced straight away), which is what an auto-update looks like." : ""),
-                e.Path, e.TimeUtc);
+            gone.Add((e, Rewritten(e) || LooksLikeUpdate(e.Path), ran.Contains(e.Path)));
+        }
+        // A folder that was removed takes every program file in it along: one finding for the folder, not one per file.
+        // A file the records show as run or loaded keeps a row of its own whatever was deleted with it.
+        foreach (var set in gone.GroupBy(g => (Folder: g.Ran ? g.E.Path : DeletedFolder(g.E.Path, Directory.Exists), g.Update, g.Ran)))
+        {
+            var files = set.OrderByDescending(g => g.E.TimeUtc).ToList();
+            const string updateNote = " It sits in an app's update or version folder (or was replaced straight away), which is what an auto-update looks like.";
+            if (set.Key.Ran || files.Count < GroupFrom)
+            {
+                foreach (var (e, update, used) in files)
+                    ctx.Flag(update ? Severity.Low : Severity.Medium, FindingCategory.Deletion, "Program deleted right before the scan",
+                        $"{e.Path} was deleted at {Util.When.L(e.TimeUtc)}, {(ctx.NowUtc - e.TimeUtc!.Value).TotalMinutes:0} min before the scan." +
+                        (used ? " The records show it ran or was loaded on this PC." : "") + (update ? updateNote : ""),
+                        e.Path, e.TimeUtc);
+                continue;
+            }
+            DateTime first = files[^1].E.TimeUtc!.Value, last = files[0].E.TimeUtc!.Value;
+            bool folderGone = !Directory.Exists(set.Key.Folder);
+            ctx.Flag(set.Key.Update ? Severity.Low : Severity.Medium, FindingCategory.Deletion,
+                $"{files.Count} program files were deleted from one folder right before the scan",
+                $"{files.Count} program files under {set.Key.Folder} were deleted " +
+                (last - first < TimeSpan.FromMinutes(1) ? $"at {Util.When.L(last)}" : $"between {Util.When.L(first)} and {Util.When.L(last)}") +
+                $", {(ctx.NowUtc - last).TotalMinutes:0} min before the scan" + (folderGone ? ", and the folder is gone with them" : "") +
+                ". None of them is recorded as having run or been loaded; one that was has a finding of its own. " +
+                $"{string.Join(", ", files.Take(12).Select(g => Path.GetRelativePath(set.Key.Folder, g.E.Path)))}" +
+                (files.Count > 12 ? $" and {files.Count - 12} more (every one is on the Deleted tab and in the timeline)." : ".") +
+                (set.Key.Update ? updateNote : ""),
+                set.Key.Folder, last);
         }
         if (windowsDeletes.Count > 0)
         {
@@ -356,6 +382,23 @@ public static class ArtifactAudit
     /// Never for Minecraft folders: .minecraft\versions\1.8.9-client\ is where injected clients are installed.
     /// Never in Temp, Downloads or the Desktop either: anyone can name a folder there "update".
     /// </summary>
+    /// <summary>From this many files that never ran, deleted from one folder, they are one finding.</summary>
+    const int GroupFrom = 4;
+
+    /// <summary>
+    /// The folder a deleted file is counted under: the highest folder above it that is gone too, since that is what was
+    /// removed (an uninstalled program, a build's output, an unpacked archive), or the folder it was in when that is
+    /// still there.
+    /// </summary>
+    internal static string DeletedFolder(string path, Func<string, bool> folderExists)
+    {
+        string? folder = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(folder)) return path;
+        if (folderExists(folder)) return folder;
+        while (Path.GetDirectoryName(folder) is { Length: > 3 } above && !folderExists(above)) folder = above;
+        return folder;
+    }
+
     internal static bool LooksLikeUpdate(string path) =>
         !path.Contains("minecraft", StringComparison.OrdinalIgnoreCase) && !path.Contains(@"\mods\", StringComparison.OrdinalIgnoreCase) &&
         !System.Text.RegularExpressions.Regex.IsMatch(path, @"\\(Temp|Tmp|Downloads|Desktop)\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
@@ -384,6 +427,29 @@ public static class ArtifactAudit
         if (name.EndsWith("Destinations-ms", StringComparison.OrdinalIgnoreCase)) return In(@"\Recent\") ? "Jump list" : null;
         if (name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && In(@"\Recent\")) return "Shortcut";
         return null;
+    }
+
+    static readonly System.Text.RegularExpressions.Regex HistoryOption = new(
+        @"Set-PSReadLineOption\b.*?-HistorySave(?<what>Style\s+['""]?SaveNothing|Path)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The lines of a PowerShell profile script that turn history saving off (SaveNothing) or point it at another file
+    /// (HistorySavePath), each as written; null for the ones it does not have. A line counts when it sets the option
+    /// itself, read without what follows a #.
+    /// </summary>
+    internal static (string? Off, string? Moved) HistorySetting(string script)
+    {
+        string? off = null, moved = null;
+        foreach (var raw in script.Split('\n'))
+        {
+            int hash = raw.IndexOf('#');
+            string line = (hash >= 0 ? raw[..hash] : raw).Trim();
+            if (line.Length == 0 || HistoryOption.Match(line) is not { Success: true } m) continue;
+            if (m.Groups["what"].Value.StartsWith("Style", StringComparison.OrdinalIgnoreCase)) off ??= line;
+            else moved ??= line;
+        }
+        return (off, moved);
     }
 
     /// <summary>Evidence folders that are empty or switched off right now.</summary>
@@ -438,17 +504,36 @@ public static class ArtifactAudit
                 string text;
                 try { text = File.Exists(profileScript) ? File.ReadAllText(profileScript) : ""; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
-                if (!text.Contains("SaveNothing", StringComparison.OrdinalIgnoreCase) && !text.Contains("HistorySavePath", StringComparison.OrdinalIgnoreCase)) continue;
-                Add(ctx, "Shell history", user, "Turned off by profile script", profileScript, true);
-                ctx.Flag(Severity.High, FindingCategory.LogTampering, $"PowerShell history turned off ({user})",
-                    $"{profileScript} changes where or whether PowerShell saves command history.", profileScript);
+                // Only a line that sets the option counts, with what comes after a # left out: the words in a comment, a
+                // string or a note about the setting change nothing.
+                var (off, moved) = HistorySetting(text);
+                if (off == null && moved == null) continue;
+                if (off != null)
+                {
+                    Add(ctx, "Shell history", user, "Turned off by profile script", profileScript, true);
+                    ctx.Flag(Severity.High, FindingCategory.LogTampering, $"PowerShell history turned off ({user})",
+                        $"{profileScript} runs at every PowerShell start and holds this line: \"{off}\". With it, nothing typed is saved.", profileScript);
+                }
+                else
+                {
+                    Add(ctx, "Shell history", user, "Saved somewhere else by profile script", profileScript, true);
+                    ctx.Flag(Severity.Medium, FindingCategory.LogTampering, $"PowerShell history is saved to another file ({user})",
+                        $"{profileScript} runs at every PowerShell start and holds this line: \"{moved}\". The history is still kept, in the file that line names.", profileScript);
+                }
                 items++;
             }
         }
 
         var amcache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"AppCompat\Programs\Amcache.hve");
-        bool amcacheExists = File.Exists(amcache);
-        Add(ctx, "Amcache", "", amcacheExists ? $"Present, last written {Util.When.L(File.GetLastWriteTimeUtc(amcache))}" : "Missing", amcache, !amcacheExists);
+        // Missing only when its folder was read and does not hold it. A folder that could not be read says nothing.
+        bool? amcacheGone = ArgumentAudit.IsGone(amcache);
+        bool amcacheExists = amcacheGone != true;
+        Add(ctx, "Amcache", "", amcacheGone switch
+        {
+            false => $"Present, last written {Util.When.L(File.GetLastWriteTimeUtc(amcache))}",
+            true => "Missing",
+            null => "Could not be looked at",
+        }, amcache, !amcacheExists);
         if (!amcacheExists)
             ctx.Flag(Severity.High, FindingCategory.LogTampering, "Amcache missing",
                 $"{amcache} does not exist. Windows normally keeps this file, so it was most likely deleted.");

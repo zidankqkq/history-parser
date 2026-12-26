@@ -685,7 +685,9 @@ public static class AntivirusAudit
                         bool logged = added.TryGetValue(target, out var when);
                         ctx.Antivirus.Enqueue(new IntegrityCheck("Exclusion", target, risk != null ? CheckState.Bad : CheckState.Warning,
                             (logged ? $"Added {Util.When.L(when)}. " : $"In the list now; the log no longer has when it was added (the list last changed {Util.When.L(WinApi.GetKeyLastWriteUtc(k))}). ") +
-                            (risk ?? "Not scanned by Defender.") + (root.Contains("Policies", StringComparison.Ordinal) ? " Set by policy." : "")));
+                            (risk ?? "Not scanned by Defender.") + (root.Contains("Policies", StringComparison.Ordinal) ? " Set by policy." : ""),
+                            // With no record of the adding left, the list's last change is the latest it can have been.
+                            logged ? when : WinApi.GetKeyLastWriteUtc(k)));
                         items++;
                         // An entry whose adding is still in the log already has its finding there.
                         if (!logged)

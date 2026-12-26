@@ -48,6 +48,18 @@ public static class TextDecoding
 
 internal static class SafeFile
 {
+    /// <summary>
+    /// The latest a file's content can have been written. Its last-write time says so, but any program may set that
+    /// to a date it likes; the file system then notes when the entry was last changed, and that time is not offered
+    /// for setting along with the others. The later of the two: a history file whose date was set back still counts
+    /// as written when that was done.
+    /// </summary>
+    public static DateTime NotWrittenAfterUtc(string path)
+    {
+        var written = File.GetLastWriteTimeUtc(path);
+        return Native.WinApi.FileChangeTimeUtc(path) is { } changed && changed > written ? changed : written;
+    }
+
     /// <summary>Reads a file without blocking the writer (Windows keeps some artifacts open).</summary>
     public static byte[] ReadAllBytesShared(string path, int maxBytes = 64 * 1024 * 1024)
     {
@@ -218,8 +230,62 @@ public static class FileTypes
 /// How times are written inside findings and checks: the scanned PC's local time, the same clock the tables
 /// show, so a finding never shows two different times for one event.
 /// </summary>
+/// <summary>
+/// How every time in the program is written: day, month name, time ("26 Dec 00:35:03"), in the scanned PC's own time.
+/// A list leaves the year out when the time is within the 300 days before the scan, so the part that differs from row
+/// to row is what is read; a sentence, and anything that is kept or copied out, always carries the year. Files meant
+/// for other programs (CSV) keep the sortable yyyy-MM-dd form.
+/// </summary>
 public static class When
 {
-    public static string L(DateTime? utc) =>
-        utc is { } t ? t.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) : "unknown time";
+    static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+
+    /// <summary>For a sentence, a detail field or a copied line: "26 Dec 2026 00:35:03".</summary>
+    public static string L(DateTime? utc) => utc is { } t ? t.ToLocalTime().ToString("dd MMM yyyy HH:mm:ss", Inv) : "unknown time";
+
+    /// <summary>To the minute, with the year: "26 Dec 2026 00:35".</summary>
+    public static string LMinute(DateTime utc) => utc.ToLocalTime().ToString("dd MMM yyyy HH:mm", Inv);
+
+    /// <summary>True when the year can be left out: from 300 days before the scan to a day after it. A time further in
+    /// the future than that is worth its year - a clock that was set forward leaves those.</summary>
+    public static bool Near(DateTime utc, DateTime? scanUtc) => scanUtc is { } scan && (scan - utc).TotalDays is < 300 and > -1;
+
+    public static bool ScanDay(DateTime utc, DateTime? scanUtc) => scanUtc is { } scan && utc.ToLocalTime().Date == scan.ToLocalTime().Date;
+
+    public static string Date(DateTime utc, DateTime? scanUtc) => utc.ToLocalTime().ToString(Near(utc, scanUtc) ? "dd MMM" : "dd MMM yyyy", Inv);
+
+    public static string Clock(DateTime utc) => utc.ToLocalTime().ToString("HH:mm:ss", Inv);
+
+    /// <summary>For a list: "26 Dec 00:35:03", or with the year when it is not near the scan.</summary>
+    public static string Row(DateTime utc, DateTime? scanUtc) => Date(utc, scanUtc) + " " + Clock(utc);
+
+    /// <summary>For a label: "26 Dec 00:35".</summary>
+    public static string Minute(DateTime utc, DateTime? scanUtc) => Date(utc, scanUtc) + " " + utc.ToLocalTime().ToString("HH:mm", Inv);
+
+    /// <summary>"12 min before the scan": how far a time is from the moment the scan began.</summary>
+    public static string FromScan(DateTime utc, DateTime scanUtc)
+    {
+        var gap = scanUtc - utc;
+        if (gap.Duration() < TimeSpan.FromSeconds(1)) return "when the scan began";
+        return Span(gap.Duration()) + (gap > TimeSpan.Zero ? " before the scan" : " after the scan began");
+    }
+
+    /// <summary>"12 min ago", counted from now.</summary>
+    public static string Ago(DateTime utc, DateTime nowUtc)
+    {
+        var gap = nowUtc - utc;
+        return gap.Duration() < TimeSpan.FromSeconds(1) ? "now" : gap > TimeSpan.Zero ? Span(gap) + " ago" : "in " + Span(gap.Duration()) + " (later than this PC's clock)";
+    }
+
+    static string Span(TimeSpan t) =>
+        t.TotalSeconds < 60 ? $"{(int)t.TotalSeconds} s"
+        : t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes} min {t.Seconds} s"
+        : t.TotalHours < 48 ? $"{(int)t.TotalHours} h {t.Minutes} min"
+        : t.TotalDays < 60 ? $"{(int)t.TotalDays} days {t.Hours} h"
+        : $"{(int)t.TotalDays} days";
+
+    /// <summary>What hovering a time shows: how long ago, how long before the scan, and both clocks in full.</summary>
+    public static string Full(DateTime utc, DateTime? scanUtc, DateTime? nowUtc = null) =>
+        (nowUtc is { } now ? Ago(utc, now) + "\n" : "") + (scanUtc is { } scan ? FromScan(utc, scan) + "\n" : "") +
+        $"{L(utc)}  this PC's time\n{utc.ToUniversalTime().ToString("dd MMM yyyy HH:mm:ss", Inv)}  UTC";
 }

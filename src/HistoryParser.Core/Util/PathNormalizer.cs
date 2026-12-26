@@ -43,7 +43,16 @@ public sealed class PathNormalizer
         return true;
     }
 
+    /// <summary>Set for a real scan: paths a record gives in one case throughout are given the spelling they have on disk.</summary>
+    public PathSpelling? Spelling { get; set; }
+
     public string Normalize(string? raw)
+    {
+        string p = NormalizeForm(raw);
+        return Spelling is { } spelling ? spelling.Real(p) : p;
+    }
+
+    string NormalizeForm(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         string p = raw.Trim().TrimEnd('\0');

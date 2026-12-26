@@ -127,7 +127,29 @@ public class AccuracyTests
     public void Finding_times_use_the_same_clock_as_the_tables()
     {
         var utc = new DateTime(2026, 10, 25, 20, 0, 0, DateTimeKind.Utc);
-        Assert.Equal(utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"), Util.When.L(utc));
+        var local = utc.ToLocalTime();
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        Assert.Equal(local.ToString("dd MMM yyyy HH:mm:ss", inv), Util.When.L(utc));
+        // A list drops the year only near the scan; the clock is the same in every form.
+        var scan = utc.AddHours(3);
+        Assert.Equal(local.ToString("dd MMM HH:mm:ss", inv), Util.When.Row(utc, scan));
+        Assert.Equal(local.ToString("dd MMM yyyy HH:mm:ss", inv), Util.When.Row(utc, null));
+        Assert.Equal(utc.AddDays(-400).ToLocalTime().ToString("dd MMM yyyy HH:mm:ss", inv), Util.When.Row(utc.AddDays(-400), scan));
+        // A time well after the scan keeps its year: a clock set forward leaves those.
+        Assert.Equal(utc.AddDays(40).ToLocalTime().ToString("dd MMM yyyy HH:mm:ss", inv), Util.When.Row(utc.AddDays(40), scan));
+        Assert.EndsWith(Util.When.Clock(utc), Util.When.L(utc));
+        Assert.Equal("3 h 0 min before the scan", Util.When.FromScan(utc, scan));
+        Assert.Equal("45 s before the scan", Util.When.FromScan(scan.AddSeconds(-45), scan));
+        Assert.Equal("12 min 0 s after the scan began", Util.When.FromScan(scan.AddMinutes(12), scan));
+        Assert.Equal("5 days 12 h before the scan", Util.When.FromScan(scan.AddDays(-5.5), scan));
+        Assert.Equal("400 days before the scan", Util.When.FromScan(scan.AddDays(-400.2), scan));
+        // Hovering a time: how long ago first, counted from the moment of the hover, not of the scan.
+        var now = scan.AddMinutes(4);
+        Assert.Equal("3 h 4 min ago", Util.When.Ago(utc, now));
+        Assert.Equal("4 min 30 s ago", Util.When.Ago(now.AddSeconds(-270), now));
+        Assert.StartsWith("in 2 h 0 min", Util.When.Ago(now.AddHours(2), now));
+        var lines = Util.When.Full(utc, scan, now).Split('\n');
+        Assert.Equal(["3 h 4 min ago", "3 h 0 min before the scan", Util.When.L(utc) + "  this PC's time", "25 Oct 2026 20:00:00  UTC"], lines);
     }
 }
 

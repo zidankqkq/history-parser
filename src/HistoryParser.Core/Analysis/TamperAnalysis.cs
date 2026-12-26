@@ -194,6 +194,21 @@ public static class TamperAnalysis
         "rundll32.exe", "regsvr32.exe", "cmd.exe", "powershell.exe", "notepad.exe", "explorer.exe", "taskmgr.exe", "mshta.exe",
     };
 
+    /// <summary>
+    /// Windows 11 ships some of its own programs as Store packages (Notepad), kept in a folder only Windows writes to. The last part
+    /// of a package's folder name is worked out from its publisher: these two are Microsoft's. Only means anything together with the signature.
+    /// </summary>
+    internal static bool InMicrosoftPackage(string path)
+    {
+        const string store = @"\WindowsApps\";
+        int at = path.IndexOf(store, StringComparison.OrdinalIgnoreCase);
+        if (at < 0 || !RoutineFiles.InProgramFiles(path)) return false;
+        // Straight under Program Files, not a folder of that name further in.
+        if (path[..at].Count(c => c == '\\') != 1) return false;
+        string package = path[(at + store.Length)..].Split('\\')[0];
+        return package.EndsWith("__8wekyb3d8bbwe", StringComparison.OrdinalIgnoreCase) || package.EndsWith("__cw5n1h2txyewy", StringComparison.OrdinalIgnoreCase);
+    }
+
     static void WrongPlace(FileRecord r)
     {
         if (WindowsNames.Contains(r.Name))
@@ -202,7 +217,7 @@ public static class TamperAnalysis
             // says much (anything can be copied into the Windows folder, and a real copy can be run from anywhere).
             bool inWindows = RoutineFiles.InWindowsFolder(r.Path);
             bool microsoft = SignatureTrust.Of(r.Path).IsMicrosoft;
-            if (inWindows && microsoft) return;
+            if (microsoft && (inWindows || InMicrosoftPackage(r.Path))) return;
             if (inWindows)
                 Add(r, Severity.High, FindingCategory.AntiForensics, $"Windows program name on a file that is not Windows' own: {r.Name}",
                     $"{r.Path} carries the name of a Windows component and sits in the Windows folder, but it is not signed by Microsoft. " +
@@ -228,13 +243,20 @@ public static class TamperAnalysis
     /// <summary>The PC's own administrative/loopback share: \\localhost\C$\..., \\127.0.0.1\..., \\?\UNC\localhost\..., \Device\Mup\localhost\...</summary>
     internal static readonly Regex Loopback = new(@"^(\\\\(\?\\UNC\\)?|\\Device\\Mup\\)(localhost|127\.0\.0\.1|\[?::1\]?)\\", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    static void PathTricks(FileRecord r)
+    internal static void PathTricks(FileRecord r)
     {
         // C:\folder\notes.txt:cheat.exe — a program stored inside another file's hidden data stream.
         if (r.Path.IndexOf(':', 2) > 0)
         {
-            Add(r, Severity.High, FindingCategory.AntiForensics, "Ran from a hidden data stream",
-                $"{r.Path} is stored inside another file (an alternate data stream), which hides it from Explorer and most scanners.");
+            // "Ran" only when a record says it was started or loaded. A path that was merely seen (in a program's memory,
+            // in a list of opened files) was opened, which a scanner or a test that reads such files does as well.
+            if (r.WasExecutedDirectly || r.WasLoaded)
+                Add(r, Severity.High, FindingCategory.AntiForensics, "Ran from a hidden data stream",
+                    $"{r.Path} is stored inside another file (an alternate data stream), which hides it from Explorer and most scanners.");
+            else
+                Add(r, Severity.Medium, FindingCategory.AntiForensics, "File in a hidden data stream was opened",
+                    $"{r.Path} is stored inside another file (an alternate data stream), which hides it from Explorer and most scanners. " +
+                    "The records show it was opened or seen, not that it was started.");
             return;
         }
         if (Loopback.IsMatch(r.Path))
